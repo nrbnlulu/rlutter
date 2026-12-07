@@ -216,6 +216,7 @@ pub struct Instance {
 
 #[expect(missing_debug_implementations, reason = "TODO?")]
 pub struct Surface {
+    is_wayland: bool,
     swapchain: RwLock<Option<Box<dyn swapchain::Swapchain>>>,
     inner: Box<dyn swapchain::Surface>,
 }
