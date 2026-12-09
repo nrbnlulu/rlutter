@@ -1731,6 +1731,18 @@ mod vulkan {
                         let backoff = ACQUIRE_BACKOFF_BASE
                             .saturating_mul(1 << state.acquire_timeouts.min(4))
                             .min(ACQUIRE_BACKOFF_MAX);
+                        // A Wayland acquire polls: a single busy buffer on a visible
+                        // surface is ordinary frame pacing. Retry on a frame-scale
+                        // interval before treating repeated misses as occlusion.
+                        #[cfg(target_os = "linux")]
+                        let backoff = {
+                            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                            match presentable.window.window_handle().map(|h| h.as_raw()) {
+                                Ok(RawWindowHandle::Wayland(_)) => Duration::from_millis(8)
+                                    .saturating_mul(1 << state.acquire_timeouts.min(5)),
+                                _ => backoff,
+                            }
+                        };
                         state.acquire_timeouts = state.acquire_timeouts.saturating_add(1);
                         state.acquire_stalled_until = Some(Instant::now() + backoff);
                         // Nothing else would ask this view for another frame
