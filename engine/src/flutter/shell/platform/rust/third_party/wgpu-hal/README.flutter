@@ -32,4 +32,6 @@ but fail to load are logged with their cause, and a final warning lists every
 path searched. It is compiled only
 for `target_os = "macos"`.
 
-No other source changes are intended.
+Local change: poll Vulkan image acquisition on native Wayland surfaces so a
+compositor retaining one window's buffers cannot stall Flutter's shared raster
+thread. Treat VK_NOT_READY like VK_TIMEOUT; neither invalidates the swapchain.

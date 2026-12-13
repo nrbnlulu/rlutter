@@ -15,6 +15,28 @@ use crate::vulkan::{
     DeviceShared, InstanceShared,
 };
 
+fn acquire_error(result: vk::Result) -> crate::SurfaceError {
+    match result {
+        // A zero-timeout acquire reports NOT_READY rather than TIMEOUT.
+        // Neither requires swapchain reconfiguration.
+        vk::Result::TIMEOUT | vk::Result::NOT_READY => crate::SurfaceError::Timeout,
+        vk::Result::ERROR_OUT_OF_DATE_KHR => crate::SurfaceError::Outdated,
+        vk::Result::ERROR_SURFACE_LOST_KHR => crate::SurfaceError::Lost,
+        other => map_host_device_oom_and_lost_err(other).into(),
+    }
+}
+
+#[test]
+fn unavailable_image_does_not_invalidate_swapchain() {
+    use crate::SurfaceError;
+    assert_eq!(acquire_error(vk::Result::NOT_READY), SurfaceError::Timeout);
+    assert_eq!(acquire_error(vk::Result::TIMEOUT), SurfaceError::Timeout);
+    assert_eq!(
+        acquire_error(vk::Result::ERROR_OUT_OF_DATE_KHR),
+        SurfaceError::Outdated
+    );
+}
+
 pub(crate) struct NativeSurface {
     raw: vk::SurfaceKHR,
     functor: khr::surface::Instance,
@@ -484,18 +506,7 @@ impl Swapchain for NativeSwapchain {
             Ok((index, _)) => (index, false),
             #[cfg(not(target_os = "android"))]
             Ok(pair) => pair,
-            Err(error) => {
-                return match error {
-                    vk::Result::TIMEOUT => Err(crate::SurfaceError::Timeout),
-                    vk::Result::NOT_READY | vk::Result::ERROR_OUT_OF_DATE_KHR => {
-                        Err(crate::SurfaceError::Outdated)
-                    }
-                    vk::Result::ERROR_SURFACE_LOST_KHR => Err(crate::SurfaceError::Lost),
-                    // We don't use VK_EXT_full_screen_exclusive
-                    // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-                    other => Err(map_host_device_oom_and_lost_err(other).into()),
-                };
-            }
+            Err(error) => return Err(acquire_error(error)),
         };
 
         if let Some(fence) = self.fence {

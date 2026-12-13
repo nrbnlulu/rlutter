@@ -470,7 +470,9 @@ impl super::Instance {
             crate::InstanceError::with_source(String::from("WaylandSurface failed"), err)
         })?;
 
-        Ok(self.create_surface_from_vk_surface_khr(surface, None))
+        let mut surface = self.create_surface_from_vk_surface_khr(surface, None);
+        surface.is_wayland = true;
+        Ok(surface)
     }
 
     fn create_surface_android(
@@ -569,6 +571,7 @@ impl super::Instance {
             crate::vulkan::swapchain::NativeSurface::from_vk_surface_khr(self, surface, hwnd);
 
         super::Surface {
+            is_wayland: false,
             swapchain: RwLock::new(None),
             inner: Box::new(native_surface),
         }
@@ -1125,6 +1128,14 @@ impl crate::Surface for super::Surface {
         let mut swapchain = self.swapchain.write();
         let swapchain = swapchain.as_mut().unwrap();
 
+        // All views share Flutter's raster thread. A compositor can retain every
+        // buffer of an obscured Wayland surface indefinitely; waiting here for
+        // wgpu-core's normal one-second timeout also stalls unrelated windows.
+        let timeout = if self.is_wayland {
+            Some(core::time::Duration::ZERO)
+        } else {
+            timeout
+        };
         unsafe { swapchain.acquire(timeout, fence) }
     }
 

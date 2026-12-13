@@ -1175,7 +1175,8 @@ impl Default for ShellConfig {
             assets_path: String::new(),
             icu_data_path: String::new(),
             aot_library_path: String::new(),
-            presentation_stats_path: None,
+            presentation_stats_path: std::env::var_os("FLUTTER_RUST_PRESENTATION_STATS")
+                .map(PathBuf::from),
         }
     }
 }
@@ -3719,8 +3720,6 @@ pub unsafe extern "C" fn FlutterRustShellRun(
                     .to_string_lossy()
                     .into_owned()
             },
-            presentation_stats_path: std::env::var_os("FLUTTER_RUST_PRESENTATION_STATS")
-                .map(PathBuf::from),
             ..ShellConfig::default()
         }
     };
