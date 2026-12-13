@@ -172,7 +172,7 @@ pub struct AndroidBuildArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    after_help = "Example (from the application directory):\n  rlutter run -d linux --headless --size 1280x800 --pixel-ratio 1.25\n\nHeadless rendering requires Linux x64 or macOS, and Vulkan; no display server is needed.\nFor agent control use `rlutter agent`; for assertions and reports use `rlutter verify`."
+    after_help = "Examples (from the application directory):\n  rlutter run -d chrome\n  rlutter run -d chrome -- --wasm --web-port=8080\n  rlutter run -d linux --headless --size 1280x800 --pixel-ratio 1.25\n\nHeadless rendering requires Linux x64 or macOS, and Vulkan; no display server is needed.\nFor agent control use `rlutter agent`; for assertions and reports use `rlutter verify`."
 )]
 pub struct RunArgs {
     /// Run without a display server or native windows (Linux x64).
@@ -201,10 +201,14 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE")]
     pub vm_service_info_file: Option<PathBuf>,
 
-    /// Device id from `rlutter devices`, or a platform (`android`, `linux`, `windows`) to
-    /// choose among its devices. Several candidates open a picker.
+    /// Device id from `rlutter devices`, a native platform, or a Flutter web
+    /// target (`chrome`, `edge`, `web-server`).
     #[arg(short = 'd', long)]
     pub device: Option<String>,
+
+    /// Arguments after `--` are passed to `flutter run` for web targets.
+    #[arg(last = true, value_name = "FLUTTER_RUN_ARGS")]
+    pub flutter_args: Vec<std::ffi::OsString>,
 }
 
 #[derive(Args, Debug, Clone)]

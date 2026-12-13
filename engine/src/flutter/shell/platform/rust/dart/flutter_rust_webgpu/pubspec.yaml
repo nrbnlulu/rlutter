@@ -1,0 +1,10 @@
+name: flutter_rust_webgpu
+description: Presents browser WebGPU textures from Rust/Wasm in Flutter web apps.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: ^3.11.0
+dependencies:
+  flutter:
+    sdk: flutter
+  web: ^1.1.0

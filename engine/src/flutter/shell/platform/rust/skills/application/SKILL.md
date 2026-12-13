@@ -163,6 +163,12 @@ asset bundle and generated Cargo runner, then launches it through the Rust
 shell. Debug-mode VM-service attachment and hot reload use Flutter's normal
 resident-runner path.
 
+For a web-enabled app, launch Chrome with
+`rlutter --flutter-root /path/to/stock/flutter run -d chrome`. Browser runs use
+Flutter's web runner. Extra options go after `--`, for example `-- --wasm`.
+See [browser WebGPU textures](../../dart/flutter_rust_webgpu/README.md) for
+passing textures from a Rust/Wasm producer.
+
 For normal development checks, use:
 
 ```sh

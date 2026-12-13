@@ -34,6 +34,8 @@ def stage(source, destination, validate_engines=False):
       'crates/flutter-shell-agent/src/lib.rs', 'crates/flutter-shell-winit/src/headless/agent.rs',
       'crates/flutter-shell-winit/src/headless/recording.rs', 'third_party/wgpu-hal/Cargo.toml',
       'third_party/winit-wayland/Cargo.toml', 'dart/flutter_rust_agent/lib/flutter_rust_agent.dart',
+      'dart/flutter_rust_webgpu/pubspec.yaml',
+      'dart/flutter_rust_webgpu/lib/flutter_rust_webgpu.dart',
       'tests/agent_fixture/test/agent/save_dialog.json', 'skills/application/SKILL.md'
   )
   for name in required:
