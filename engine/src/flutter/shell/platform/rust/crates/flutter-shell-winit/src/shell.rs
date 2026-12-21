@@ -2829,8 +2829,8 @@ const SYNCED_MODIFIERS: [(ModifiersState, NamedKey, &[KeyCode]); 4] = [
 
 /// Key packets produced for one winit keyboard event.
 struct ProcessedKey {
-    /// Synthesized corrections that must reach Flutter before `event`, so
-    /// that its shortcut matching sees the real keyboard state.
+    /// Synthesized corrections before `event`, or an empty KeyData packet
+    /// when the legacy message would otherwise be sent alone.
     before: Vec<FlutterRustKeyEvent>,
     /// The key packet itself; `None` when Flutter must not see it (an Up for
     /// a key it never saw go down).
@@ -3106,13 +3106,27 @@ impl KeyboardState {
                     event.logical = logical;
                     true
                 }
-                // Already released by a synthesized Up above.
+                // Flutter never saw this key go down, or already saw it go up.
                 None => false,
             },
         };
 
         let raw_message = CurrentPlatform::legacy_key_message(physical_key, &event)
             .unwrap_or_else(|| self.raw_event_message(&event));
+        if !send && before.is_empty() {
+            // If flutter/keyevent arrives first, Flutter locks into raw-only
+            // mode and rejects subsequent KeyData. An empty packet selects
+            // the modern mode without changing the pressed key state.
+            before.push(FlutterRustKeyEvent {
+                timestamp_micros: 0,
+                event_type: FlutterRustKeyEventType::Down as u32,
+                physical: 0,
+                logical: 0,
+                synthesized: 0,
+                character_length: 0,
+                character: [0; FLUTTER_RUST_KEY_CHARACTER_CAPACITY],
+            });
+        }
         Some(ProcessedKey {
             before,
             event: send.then_some(event),
