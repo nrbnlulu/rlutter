@@ -221,6 +221,39 @@ TEST(PlatformViewRustTest, ConvertsPrivateAbiKeyEvents) {
   EXPECT_EQ(packet->data().back(), 'A');
 }
 
+TEST(PlatformViewRustTest, ConvertsEmptyKeyDataSentinel) {
+  FlutterRustKeyEvent event = {};
+  event.event_type = kFlutterRustKeyEventTypeDown;
+
+  auto packet = CreateRustKeyDataPacket(event);
+
+  ASSERT_NE(packet, nullptr);
+  ASSERT_EQ(packet->data().size(), sizeof(uint64_t) + sizeof(KeyData));
+  uint64_t character_length = 0;
+  KeyData data = {};
+  std::memcpy(&character_length, packet->data().data(), sizeof(uint64_t));
+  std::memcpy(&data, packet->data().data() + sizeof(uint64_t), sizeof(KeyData));
+  EXPECT_EQ(character_length, 0u);
+  EXPECT_EQ(data.physical, 0u);
+  EXPECT_EQ(data.logical, 0u);
+}
+
+TEST(PlatformViewRustTest, RejectsPartiallyEmptyPrivateAbiKeyEvents) {
+  FlutterRustKeyEvent event = {};
+  event.event_type = kFlutterRustKeyEventTypeDown;
+  event.logical = 0x61;
+  EXPECT_EQ(CreateRustKeyDataPacket(event), nullptr);
+
+  event.logical = 0;
+  event.physical = 0x00070004;
+  EXPECT_EQ(CreateRustKeyDataPacket(event), nullptr);
+
+  event.physical = 0;
+  event.character_length = 1;
+  event.character[0] = 'a';
+  EXPECT_EQ(CreateRustKeyDataPacket(event), nullptr);
+}
+
 TEST(PlatformViewRustTest, RejectsInvalidPrivateAbiKeyEvents) {
   FlutterRustKeyEvent event = {};
   event.event_type = 99;

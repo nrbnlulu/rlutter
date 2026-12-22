@@ -732,6 +732,39 @@ fn key_types(events: &[FlutterRustKeyEvent]) -> Vec<(u64, u32, i32)> {
 const META_LEFT_USAGE: u64 = 0xe3;
 const NUM_LOCK_USAGE: u64 = 0x53;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn unmatched_initial_key_up_has_key_data_before_the_legacy_message() {
+    let mut keyboard = KeyboardState::new();
+    let up = press(
+        &mut keyboard,
+        KeyCode::KeyA,
+        Key::Character("a".into()),
+        ElementState::Released,
+    );
+
+    assert!(up.event.is_none());
+    let [empty] = up.before.as_slice() else {
+        panic!("expected one empty KeyData packet before the legacy key-up");
+    };
+    assert_eq!(
+        (empty.physical, empty.logical, empty.character_length),
+        (0, 0, 0)
+    );
+    let raw: Value = serde_json::from_slice(&up.raw_message).expect("valid raw key JSON");
+    assert_eq!(raw["type"], "keyup");
+    assert_eq!(raw["specifiedLogicalKey"], u64::from('a'));
+
+    let down = press(
+        &mut keyboard,
+        KeyCode::KeyA,
+        Key::Character("a".into()),
+        ElementState::Pressed,
+    );
+    assert!(down.before.is_empty());
+    assert_eq!(down.event.expect("normal key-down").physical, 0x00070004);
+}
+
 #[test]
 fn focus_loss_releases_every_key_flutter_saw_go_down() {
     let mut keyboard = KeyboardState::new();

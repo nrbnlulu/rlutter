@@ -166,7 +166,10 @@ const char* GetRustLifecycleStateName(uint32_t state) {
 
 std::unique_ptr<KeyDataPacket> CreateRustKeyDataPacket(
     const FlutterRustKeyEvent& event) {
-  if (event.physical == 0 || event.logical == 0 ||
+  // Both key IDs are zero for the empty KeyData transit-mode sentinel.
+  const bool empty = event.physical == 0 && event.logical == 0;
+  if ((empty && event.character_length != 0) ||
+      (!empty && (event.physical == 0 || event.logical == 0)) ||
       event.character_length > FLUTTER_RUST_KEY_CHARACTER_CAPACITY) {
     return nullptr;
   }
