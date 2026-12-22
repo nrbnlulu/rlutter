@@ -1,5 +1,128 @@
 use super::*;
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod surface_recovery {
+    use super::*;
+    use wgpu::wgc::{error::ContextError, present::ConfigureSurfaceError};
+
+    fn validation_error(operation: &'static str, cause: ConfigureSurfaceError) -> wgpu::Error {
+        wgpu::Error::Validation {
+            source: Box::new(ContextError {
+                fn_ident: operation,
+                source: Box::new(cause),
+                label: String::new(),
+            }),
+            description: String::new(),
+        }
+    }
+
+    fn configuration(width: u32) -> wgpu::SurfaceConfiguration {
+        wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width,
+            height: 480,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        }
+    }
+
+    #[test]
+    fn only_gpu_idle_timeout_from_configure_is_recoverable() {
+        use ConfigureSurfaceError::{GpuWaitTimeout, PreviousOutputExists, ZeroArea};
+
+        assert!(is_surface_configure_timeout(&validation_error(
+            "Surface::configure", GpuWaitTimeout,
+        )));
+        for error in [
+            validation_error("Surface::configure", PreviousOutputExists),
+            validation_error("Surface::configure", ZeroArea),
+            validation_error("another operation", GpuWaitTimeout),
+        ] {
+            assert!(!is_surface_configure_timeout(&error));
+        }
+    }
+
+    #[test]
+    fn configure_timeout_drops_the_frame_and_requests_a_delayed_retry() {
+        let current = configuration(640);
+        let mut state = SurfaceState {
+            configuration: Some(current.clone()),
+            ..Default::default()
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        let request_frame: Arc<dyn Fn() + Send + Sync> = Arc::new(move || send.send(()).unwrap());
+        let error = validation_error("Surface::configure", ConfigureSurfaceError::GpuWaitTimeout);
+        assert_eq!(
+            state.finish_configure(Some(error), &current, "outdated", &request_frame),
+            None
+        );
+        assert!(state.configuration_needs_retry);
+        assert!(state.acquire_stalled_until.is_some());
+        assert_eq!(state.acquire_timeouts, 1);
+        assert_eq!(state.configuration, Some(current.clone()));
+        receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(state.finish_configure(None, &current, "retry", &request_frame), Some(()));
+        assert!(!state.configuration_needs_retry);
+    }
+
+    #[test]
+    fn initial_and_resize_failures_keep_the_deferred_configuration() {
+        for previous in [None, Some(configuration(640))] {
+            let deferred = configuration(800);
+            let mut state = SurfaceState {
+                configuration: previous.clone(),
+                deferred_configuration: Some(deferred.clone()),
+                ..Default::default()
+            };
+            let reason = if previous.is_none() { "initial" } else { "resize" };
+            assert_eq!(
+                state.configure_for_acquire(800, 480, |state, config, actual_reason| {
+                    assert_eq!(*config, deferred);
+                    assert_eq!(actual_reason, reason);
+                    state.configuration_needs_retry = true;
+                    None
+                }),
+                None
+            );
+            assert_eq!(state.configuration, previous);
+            assert_eq!(state.deferred_configuration, Some(deferred.clone()));
+            state.configure_for_acquire(800, 480, |state, config, _| {
+                assert_eq!(*config, deferred);
+                state.configuration_needs_retry = false;
+                Some(())
+            }).unwrap();
+            assert_eq!(state.configuration, Some(deferred));
+            assert_eq!(state.deferred_configuration, None);
+        }
+    }
+
+    #[test]
+    fn retry_reconfigures_even_at_the_old_size_and_keeps_a_newer_resize() {
+        // After a timeout (including in the Outdated path), the installed
+        // swapchain's size alone cannot tell us whether it is safe to acquire.
+        let current = configuration(640);
+        let newer = configuration(1024);
+        let mut state = SurfaceState {
+            configuration: Some(current.clone()),
+            configuration_needs_retry: true,
+            deferred_configuration: Some(newer.clone()),
+            ..Default::default()
+        };
+        state.configure_for_acquire(640, 480, |state, config, reason| {
+            assert_eq!(*config, current);
+            assert_eq!(reason, "retry");
+            state.configuration_needs_retry = false;
+            Some(())
+        }).unwrap();
+        assert_eq!(state.deferred_configuration, Some(newer));
+        state.configure_for_acquire(640, 480, |_, _, _| panic!("redundant configure")).unwrap();
+    }
+}
+
 #[test]
 fn context_values_are_plain_owned_data() {
     let context = VulkanContextData {

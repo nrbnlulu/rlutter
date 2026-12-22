@@ -993,6 +993,7 @@ fn event_loop(
                     }
                 }
                 HostEvent::MainThreadTask(task) => task(),
+                HostEvent::SurfaceRetryRequested(_) => {} // Offscreen brokers have no swapchain.
                 HostEvent::ViewOperationCompleted {
                     view_id,
                     operation,

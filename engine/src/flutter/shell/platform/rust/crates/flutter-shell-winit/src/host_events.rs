@@ -3,6 +3,7 @@ use super::*;
 pub(crate) enum HostEvent {
     TaskScheduled,
     VsyncRequested,
+    SurfaceRetryRequested(FlutterRustViewId),
     MainThreadTask(MainThreadTask),
     ViewOperationCompleted {
         view_id: FlutterRustViewId,
