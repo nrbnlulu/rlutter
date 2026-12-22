@@ -515,7 +515,7 @@ mod vulkan {
                     self.configuration_needs_retry = true;
                     self.back_off_acquire(request_frame);
                     eprintln!(
-                        "Flutter Rust Vulkan surface configure ({reason}, {}x{}) timed out waiting for GPU idle; retrying (timeouts={})",
+                        "Flutter Rust Vulkan surface configure ({reason}, {}x{}) found the GPU queue still busy; retrying (timeouts={})",
                         config.width, config.height, self.acquire_timeouts
                     );
                     None
@@ -1536,10 +1536,15 @@ mod vulkan {
             state.configuration = None;
             state.configuration_needs_retry = false;
             state.deferred_configuration = None;
-            *self.presentable.write() = Presentable {
-                surface: Some(surface),
-                window,
-            };
+            let previous = std::mem::replace(
+                &mut *self.presentable.write(),
+                Presentable {
+                    surface: Some(surface),
+                    window,
+                },
+            );
+            // `previous.window` stays alive until its surface is gone.
+            self.drop_surface(previous.surface);
             state.suspended = false;
             Ok(())
         }
@@ -1589,10 +1594,18 @@ mod vulkan {
             let mut state = self.surface_state.lock();
             state.suspended = true;
             self.destroy_all_frames(&mut state);
-            self.presentable.write().surface.take();
+            let surface = self.presentable.write().surface.take();
+            self.drop_surface(surface);
             state.configuration = None;
             state.configuration_needs_retry = false;
             state.deferred_configuration = None;
+        }
+
+        /// Dropping a configured surface calls `vkDeviceWaitIdle`, which
+        /// needs exclusive access to the queue that plugin threads share.
+        fn drop_surface(&self, surface: Option<wgpu::Surface<'static>>) {
+            let _queue = self.context.queue.lock();
+            drop(surface);
         }
 
         fn create_frame_sync(&self) -> Option<FrameSync> {
@@ -1735,7 +1748,14 @@ mod vulkan {
         ) -> Option<()> {
             let device = &self.context.device;
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            surface.configure(device, configuration);
+            {
+                // Plugin threads submit to this queue too. A submission made
+                // while configure waits for the queue to drain makes wgpu
+                // report GpuWaitTimeout, and the wait-idle that configure
+                // performs needs exclusive queue access.
+                let _queue = self.context.queue.lock();
+                surface.configure(device, configuration);
+            }
             // On native wgpu, popping the scope returns a synchronously ready result.
             state.finish_configure(
                 pollster::block_on(scope.pop()),
