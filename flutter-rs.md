@@ -786,10 +786,12 @@ is the relevant starting point in this fork.
 
 Implement web in two stages:
 
-1. Render Rust output into a managed canvas or `OffscreenCanvas` and compose it
-   as a Flutter web scene layer.
-2. Coordinate a shared WebGPU device with the Flutter web renderer for direct
-   GPU texture composition.
+1. Copy Rust-produced WebGPU textures into a managed canvas on the producer's
+   device, and compose it as a Flutter HTML platform view. The SDK's
+   [`flutter_rust_webgpu` package](engine/src/flutter/shell/platform/rust/dart/flutter_rust_webgpu/README.md)
+   implements this path for existing Flutter web apps with a Rust/Wasm producer.
+2. Coordinate a shared WebGPU device with a future WebGPU-capable Flutter web
+   renderer for direct texture composition inside the Flutter scene.
 
 WebGPU textures cannot be shared between unrelated WebGPU devices, so device
 ownership and scene composition must be designed together. The Dart-facing

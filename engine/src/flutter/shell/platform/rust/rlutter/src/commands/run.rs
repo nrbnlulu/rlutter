@@ -1,4 +1,6 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::{
     io::{BufRead, BufReader},
     process::Stdio,
@@ -15,6 +17,37 @@ use crate::{
 /// Debug also supports hot reload and hot restart; release streams output.
 pub fn run_app(ctx: &Ctx, args: &RunArgs) -> Result<i32> {
     let mode = args.mode.resolve()?;
+    if let Some(browser @ ("chrome" | "edge" | "web-server")) = args.device.as_deref() {
+        if args.headless || args.vm_service_info_file.is_some() {
+            bail!("--headless and --vm-service-info-file are only supported on native targets");
+        }
+        if ctx.sources.local_engine_src.is_some() {
+            bail!("web runs use the selected Flutter SDK; omit --local-engine-src");
+        }
+        let mut command = ctx.flutter.command(None);
+        command
+            .args(["run", "-d", browser, "-t", &args.target])
+            .arg(format!("--{}", mode.name()))
+            .args(
+                args.defines
+                    .dart_defines
+                    .iter()
+                    .map(|d| format!("--dart-define={d}")),
+            )
+            .args(&args.flutter_args);
+        eprintln!("$ {}", describe(&command));
+        #[cfg(unix)]
+        return Err(command.exec()).context("failed to start Flutter for web");
+        #[cfg(windows)]
+        return Ok(command
+            .status()
+            .context("failed to start Flutter for web")?
+            .code()
+            .unwrap_or(1));
+    }
+    if !args.flutter_args.is_empty() {
+        bail!("arguments after -- require a Flutter web target (-d chrome, edge, or web-server)");
+    }
     let device: Box<dyn device::Device> = if args.headless {
         let host: Box<dyn device::Device> = if crate::device::linux::LinuxHost::is_supported() {
             Box::new(crate::device::linux::LinuxHost)
