@@ -2686,14 +2686,15 @@ impl PointerState {
     }
 
     fn scroll(&mut self, delta: MouseScrollDelta) -> Vec<FlutterRustPointerEvent> {
-        self.pointer_outside = false;
         let (scroll_delta_x, scroll_delta_y) = match delta {
             MouseScrollDelta::LineDelta(x, y) => (
                 f64::from(x) * SCROLL_LINE_PIXELS,
                 -f64::from(y) * SCROLL_LINE_PIXELS,
             ),
             MouseScrollDelta::PixelDelta(position) => (position.x, -position.y),
+            _ => return Vec::new(),
         };
+        self.pointer_outside = false;
         let mut events = self.entered().into_iter().collect::<Vec<_>>();
         events.push(self.mouse_event(
             if self.buttons == 0 {
@@ -4195,7 +4196,7 @@ fn run_application_with_fixture(
         #[cfg(target_os = "macos")]
         popup_focus_check: false,
     };
-    event_loop.run_app(application)?;
+    event_loop.run_app(Box::new(application))?;
     match registration_error.lock().take() {
         Some(error) => Err(RunError::PluginRegistration(error)),
         None => Ok(()),
@@ -4417,7 +4418,7 @@ impl WgpuTextureBackendHandle for ShellWgpuTextureHandle {
 /// `SharedQueue`, so it is serialized with the engine's own queue access.
 struct ShellGpuQueue(Arc<GpuContext>);
 impl flutter_plugin_sdk::GpuQueue for ShellGpuQueue {
-    fn submit(&self, commands: Vec<wgpu::CommandBuffer>) -> wgpu::SubmissionIndex {
+    fn submit(&self, commands: Vec<wgpu::CommandBuffer>) -> Option<wgpu::SubmissionIndex> {
         self.0.shared_queue().submit(commands)
     }
     fn write_buffer(&self, buffer: &wgpu::Buffer, offset: wgpu::BufferAddress, data: &[u8]) {

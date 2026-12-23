@@ -21,11 +21,8 @@ parking_lot = "=0.12.5"
 [target.'cfg(target_os = "linux")'.dependencies]
 ash = "=0.38.0"
 pollster = "=0.4.0"
-# crates.io 30.0.0 reuses an unsynchronized acquire fence on Linux. Keep the
-# entire upstream wgpu dependency graph coherent by depending on the fixed
-# workspace revision: https://github.com/gfx-rs/wgpu/pull/9878
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febfa4888694c0b70565b2f5", default-features = false, features = ["std", "vulkan", "wgsl"] }
-winit = { version = "=0.31.0-beta.2", default-features = false, features = [
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+winit = { version = "=0.31.0-beta.5", default-features = false, features = [
   "wayland",
   "wayland-csd-adwaita",
   "wayland-dlopen",
@@ -35,18 +32,19 @@ winit = { version = "=0.31.0-beta.2", default-features = false, features = [
 [target.'cfg(target_os = "android")'.dependencies]
 ash = "=0.38.0"
 pollster = "=0.4.0"
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febfa4888694c0b70565b2f5", default-features = false, features = ["std", "vulkan", "wgsl"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
 
 # macOS runs the same Vulkan broker on MoltenVK. wgpu builds its Vulkan backend
 # on Apple targets only with `vulkan-portability`; winit uses its AppKit backend.
 [target.'cfg(target_os = "macos")'.dependencies]
 ash = "=0.38.0"
+log = "=0.4.33"
 pollster = "=0.4.0"
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febfa4888694c0b70565b2f5", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
-winit = { version = "=0.31.0-beta.2", default-features = false }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
+winit = { version = "=0.31.0-beta.5", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 ash = "=0.38.0"
 pollster = "=0.4.0"
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febfa4888694c0b70565b2f5", default-features = false, features = ["std", "vulkan", "wgsl"] }
-winit = { version = "=0.31.0-beta.2", default-features = false }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+winit = { version = "=0.31.0-beta.5", default-features = false }

@@ -135,8 +135,8 @@ pub trait PixelBufferTextureFrameBackend: Send + Sync {
 /// raw `wgpu::Queue`; code that needs one (for example to hand to a third-party
 /// renderer) must adapt this trait instead.
 pub trait GpuQueue: Send + Sync {
-    /// Submits command buffers.
-    fn submit(&self, commands: Vec<wgpu::CommandBuffer>) -> wgpu::SubmissionIndex;
+    /// Submits command buffers, returning `None` if submission fails.
+    fn submit(&self, commands: Vec<wgpu::CommandBuffer>) -> Option<wgpu::SubmissionIndex>;
     /// Stages a buffer write; it reaches the GPU on the next submit.
     fn write_buffer(&self, buffer: &wgpu::Buffer, offset: wgpu::BufferAddress, data: &[u8]);
     /// Stages a texture write; it reaches the GPU on the next submit.

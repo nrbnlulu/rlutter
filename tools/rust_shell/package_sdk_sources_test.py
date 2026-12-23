@@ -24,11 +24,11 @@ class PackagingTest(unittest.TestCase):
             destination=Path(directory)/'sdk'
             windows_package.sources(ROOT,destination)
             self.assertTrue((destination/'dart/flutter_rust_agent/lib/flutter_rust_agent.dart').is_file())
-            self.assertTrue((destination/'third_party/wgpu-hal/Cargo.toml').is_file())
+            self.assertFalse((destination/'third_party').exists())
             self.assertTrue((destination/'skills/application/SKILL.md').is_file())
             self.assertTrue((destination/'rust-toolchain.toml').is_file())
 
-    def test_every_headless_source_and_both_patches_are_self_contained(self):
+    def test_every_shell_source_is_self_contained(self):
         with tempfile.TemporaryDirectory() as directory:
             destination=Path(directory)/'sdk'
             result=package.stage(SOURCE,destination)
@@ -39,8 +39,10 @@ class PackagingTest(unittest.TestCase):
             self.assertTrue((destination/'skills/application/../../docs/agent-protocol.md').is_file())
             self.assertFalse(any(p.is_symlink() or p.name in ('target','.dart_tool') for p in destination.rglob('*')))
             obsolete=destination/'crates/obsolete.rs';obsolete.write_text('stale')
+            (destination/'third_party/wgpu-hal').mkdir(parents=True)
             package.stage(SOURCE,destination)
             self.assertFalse(obsolete.exists())
+            self.assertFalse((destination/'third_party').exists())
 
     def test_mismatched_mode_or_engine_abi_rejects_distribution(self):
         with tempfile.TemporaryDirectory() as directory:

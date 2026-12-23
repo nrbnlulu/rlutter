@@ -445,7 +445,7 @@ jobs:
           "$rlutter" build macos --release
           test -f runner-rs/target/release/data/flutter_assets/app.so
           # The build must have used the packaged sources, not a checkout.
-          for dir in crates third_party; do
+          for dir in crates dart; do
             path=.dart_tool/flutter_rs/sdk/$dir
             test -d "$path" && test ! -L "$path"
             case "$(cd "$path" && pwd -P)" in "$GITHUB_WORKSPACE"*) echo "$path resolves into the checkout" >&2; exit 1;; esac

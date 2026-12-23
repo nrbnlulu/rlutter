@@ -6,15 +6,16 @@ use wayland_sys::{
     ffi_dispatch,
 };
 use winit::{
-    dpi::LogicalSize,
+    dpi::{LogicalPosition, LogicalSize},
     event_loop::ActiveEventLoop,
     platform::{
-        wayland::{
-            ActiveEventLoopExtWayland, PopupAnchor, PopupAttributesWayland, WindowExtWayland,
-        },
-        x11::{WindowAttributesX11, WindowType},
+        wayland::{ActiveEventLoopExtWayland, WindowExtWayland},
+        x11::{WindowAttributesX11, WindowType as X11WindowType},
     },
-    window::{Window, WindowAttributes},
+    window::{
+        Window, WindowAnchor, WindowAttributes, WindowConstraintAdjustment, WindowGravity,
+        WindowPositioner, WindowType,
+    },
 };
 
 use super::super::{NativeWindowKind, PopupAnchor as HostPopupAnchor, PopupPlacement};
@@ -36,11 +37,11 @@ impl PlatformBackend for LinuxPlatform {
     ) -> WindowAttributes {
         if matches!(kind, NativeWindowKind::Dialog) {
             attributes = attributes.with_platform_attributes(Box::new(
-                WindowAttributesX11::default().with_x11_window_type(vec![WindowType::Dialog]),
+                WindowAttributesX11::default().with_x11_window_type(vec![X11WindowType::Dialog]),
             ));
         } else if matches!(kind, NativeWindowKind::Satellite) {
             attributes = attributes.with_platform_attributes(Box::new(
-                WindowAttributesX11::default().with_x11_window_type(vec![WindowType::Utility]),
+                WindowAttributesX11::default().with_x11_window_type(vec![X11WindowType::Utility]),
             ));
         }
         attributes
@@ -56,20 +57,32 @@ impl PlatformBackend for LinuxPlatform {
         placement: PopupPlacement,
         grab: bool,
     ) -> Result<Box<dyn Window>, String> {
+        let parent_handle = parent.window_handle().map_err(|error| error.to_string())?;
+        let (x, y, width, height) = placement.anchor_rect;
+        let (offset_x, offset_y) = placement.offset;
+        let positioner = WindowPositioner::new(
+            placement.anchor.into(),
+            (
+                LogicalPosition::new(x, y).into(),
+                LogicalSize::new(width, height).into(),
+            ),
+            LogicalPosition::new(offset_x, offset_y).into(),
+            placement.gravity.into(),
+            WindowConstraintAdjustment::from_bits_truncate(placement.constraint_adjustment),
+        );
+        let attributes = WindowAttributes::default()
+            .with_window_type(WindowType::Popup)
+            .with_surface_size(LogicalSize::new(
+                placement.width.max(1),
+                placement.height.max(1),
+            ))
+            .with_positioner(positioner)
+            .with_active(grab);
+        // The parent is an existing window on this event loop and remains live
+        // for the popup's lifetime.
+        let attributes = unsafe { attributes.with_parent_window(Some(parent_handle.as_raw())) };
         event_loop
-            .create_popup_wayland(
-                parent,
-                PopupAttributesWayland {
-                    size: LogicalSize::new(placement.width.max(1), placement.height.max(1)),
-                    anchor_rect: placement.anchor_rect,
-                    anchor: placement.anchor.into(),
-                    gravity: placement.gravity.into(),
-                    offset: placement.offset,
-                    constraint_adjustment: placement.constraint_adjustment,
-                    reactive: true,
-                    grab,
-                },
-            )
+            .create_window(attributes)
             .map_err(|error| error.to_string())
     }
 
@@ -121,10 +134,26 @@ impl PlatformBackend for LinuxPlatform {
     }
 }
 
-impl From<HostPopupAnchor> for PopupAnchor {
+impl From<HostPopupAnchor> for WindowAnchor {
     fn from(anchor: HostPopupAnchor) -> Self {
         match anchor {
-            HostPopupAnchor::None => Self::None,
+            HostPopupAnchor::None => Self::Center,
+            HostPopupAnchor::Top => Self::Top,
+            HostPopupAnchor::Bottom => Self::Bottom,
+            HostPopupAnchor::Left => Self::Left,
+            HostPopupAnchor::Right => Self::Right,
+            HostPopupAnchor::TopLeft => Self::TopLeft,
+            HostPopupAnchor::BottomLeft => Self::BottomLeft,
+            HostPopupAnchor::TopRight => Self::TopRight,
+            HostPopupAnchor::BottomRight => Self::BottomRight,
+        }
+    }
+}
+
+impl From<HostPopupAnchor> for WindowGravity {
+    fn from(gravity: HostPopupAnchor) -> Self {
+        match gravity {
+            HostPopupAnchor::None => Self::Center,
             HostPopupAnchor::Top => Self::Top,
             HostPopupAnchor::Bottom => Self::Bottom,
             HostPopupAnchor::Left => Self::Left,

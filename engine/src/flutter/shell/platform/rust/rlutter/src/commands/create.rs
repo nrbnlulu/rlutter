@@ -44,9 +44,10 @@ pub fn run_create(ctx: &Ctx, args: &CreateArgs) -> Result<()> {
     // Best effort: the project exists either way, and `rlutter build` repeats this.
     let prepared = prepare_sources(ctx, &project, BuildMode::Debug, |project| {
         if android {
-            android_runner::ensure(project)?;
+            android_runner::ensure(project)
+        } else {
+            Ok(false)
         }
-        Ok(())
     })
     .and_then(|()| {
         // So `cargo build` works in runner-rs/ right away.

@@ -263,7 +263,7 @@ impl Backend {
 }
 struct AndroidGpuQueue(Arc<GpuContext>);
 impl flutter_plugin_sdk::GpuQueue for AndroidGpuQueue {
-    fn submit(&self, commands: Vec<wgpu::CommandBuffer>) -> wgpu::SubmissionIndex {
+    fn submit(&self, commands: Vec<wgpu::CommandBuffer>) -> Option<wgpu::SubmissionIndex> {
         self.0.shared_queue().submit(commands)
     }
     fn write_buffer(&self, buffer: &wgpu::Buffer, offset: wgpu::BufferAddress, data: &[u8]) {

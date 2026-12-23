@@ -18,7 +18,12 @@ def stage(source, destination, validate_engines=False):
   for name in ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'):
     shutil.copy2(source / name, destination / name)
   ignore = shutil.ignore_patterns('target', '.dart_tool', 'build', '__pycache__', '.git')
-  for name in ('crates', 'third_party', 'dart', 'docs', 'skills'):
+  legacy_sources = destination / 'third_party'
+  if legacy_sources.is_symlink():
+    legacy_sources.unlink()
+  elif legacy_sources.is_dir():
+    shutil.rmtree(legacy_sources)
+  for name in ('crates', 'dart', 'docs', 'skills'):
     if (destination / name).exists():
       shutil.rmtree(destination / name)
     shutil.copytree(source / name, destination / name, ignore=ignore, dirs_exist_ok=True)
@@ -32,8 +37,9 @@ def stage(source, destination, validate_engines=False):
   )
   required = (
       'crates/flutter-shell-agent/src/lib.rs', 'crates/flutter-shell-winit/src/headless/agent.rs',
-      'crates/flutter-shell-winit/src/headless/recording.rs', 'third_party/wgpu-hal/Cargo.toml',
-      'third_party/winit-wayland/Cargo.toml', 'dart/flutter_rust_agent/lib/flutter_rust_agent.dart',
+      'crates/flutter-shell-winit/src/headless/recording.rs',
+      'crates/flutter-shell-wgpu/src/macos_vulkan.rs',
+      'dart/flutter_rust_agent/lib/flutter_rust_agent.dart',
       'tests/agent_fixture/test/agent/save_dialog.json', 'skills/application/SKILL.md'
   )
   for name in required:

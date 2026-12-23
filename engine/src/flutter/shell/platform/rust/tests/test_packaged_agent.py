@@ -109,7 +109,7 @@ def main():
       assert value['session']['capabilities']['frameworkErrors']
       # Paths may point into the extracted SDK/project, never the original
       # checkout's crates, bridge or engine out directories.
-      for relative in ['crates', 'third_party', 'dart']:
+      for relative in ['crates', 'dart']:
         assert not (sdk / relative).is_symlink()
       reports[mode] = value['status']
     # Ordinary release omits the opt-in bridge define and opens no endpoint.

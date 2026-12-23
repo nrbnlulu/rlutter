@@ -3,7 +3,7 @@
 //! ```text
 //! sdk/
 //!   Cargo.toml, Cargo.lock      workspace manifest for the shell crates
-//!   crates/, third_party/       shell sources (links into a local checkout or global cache, or unpacked)
+//!   crates/                    shell sources (linked from a checkout or cache, or unpacked)
 //!   engine/src/out/<variant>/   engine-shaped directory for `flutter --local-engine`
 //!   lib/<platform>-<mode>       link to the variant above; what runner-rs/build.rs links
 //! ```
@@ -382,7 +382,7 @@ fn sync_shell_sources(sdk: &Path, source: &Path) -> Result<()> {
         }
     }
     replace_link(&sdk.join("crates"), &source.join("crates"))?;
-    replace_link(&sdk.join("third_party"), &source.join("third_party"))?;
+    remove_path(&sdk.join("third_party"))?;
     for dir in ["dart", "docs", "skills", "tests"] {
         if source.join(dir).is_dir() {
             replace_link(&sdk.join(dir), &source.join(dir))?;
@@ -464,15 +464,18 @@ fn release_bundle_complete(sdk: &Path) -> bool {
             .join("crates/flutter-shell-winit/src/headless/recording.rs")
             .is_file()
         && sdk
+            .join("crates/flutter-shell-wgpu/src/macos_vulkan.rs")
+            .is_file()
+        && sdk
             .join("dart/flutter_rust_agent/lib/flutter_rust_agent.dart")
             .is_file()
-        && sdk.join("third_party/wgpu-hal/Cargo.toml").is_file()
+        // A pre-upgrade bundle needs patches that the runner no longer installs.
+        && !sdk.join("third_party").exists()
         && sdk.join("crates/flutter-plugin-sdk/Cargo.toml").is_file()
         && sdk
             .join("crates/flutter-shell-android/Cargo.toml")
             .is_file()
         && !sdk.join("crates").is_symlink()
-        && !sdk.join("third_party").is_symlink()
         && host_bundle_modes().iter().all(|mode| {
             let engine = sdk.join("lib").join(mode);
             host_required()
@@ -685,12 +688,12 @@ mod tests {
     }
 
     fn fake_release_bundle(sdk: &Path) {
-        fs::create_dir_all(sdk.join("third_party/wgpu-hal")).unwrap();
-        fs::write(sdk.join("third_party/wgpu-hal/Cargo.toml"), "").unwrap();
         fs::create_dir_all(sdk.join("crates/flutter-shell-agent")).unwrap();
         fs::create_dir_all(sdk.join("crates/flutter-shell-winit/src/headless")).unwrap();
+        fs::create_dir_all(sdk.join("crates/flutter-shell-wgpu/src")).unwrap();
         fs::create_dir_all(sdk.join("dart/flutter_rust_agent/lib")).unwrap();
         fs::write(sdk.join("crates/flutter-shell-agent/Cargo.toml"), "").unwrap();
+        fs::write(sdk.join("crates/flutter-shell-wgpu/src/macos_vulkan.rs"), "").unwrap();
         fs::write(
             sdk.join("crates/flutter-shell-winit/src/headless/recording.rs"),
             "",
@@ -774,6 +777,15 @@ mod tests {
         fake_release_bundle(&sdk);
         fs::rename(sdk.join("crates"), root.join("old-crates")).unwrap();
         replace_link(&sdk.join("crates"), &root.join("old-crates")).unwrap();
+        assert!(!release_bundle_complete(&sdk));
+    }
+
+    #[test]
+    fn release_cache_rejects_bundles_that_need_local_cargo_patches() {
+        let sdk = tempdir("sdk_with_vendored_crates");
+        fake_release_bundle(&sdk);
+        assert!(release_bundle_complete(&sdk));
+        fs::create_dir_all(sdk.join("third_party/wgpu-hal")).unwrap();
         assert!(!release_bundle_complete(&sdk));
     }
 

@@ -11,7 +11,6 @@
 use std::fs;
 
 use anyhow::{Result, anyhow};
-use cargo_metadata::MetadataCommand;
 
 use crate::{
     plugins::{PLUGINS_BEGIN, PLUGINS_END},
@@ -33,6 +32,10 @@ const MODULE_LINE: &str = "mod flutter_android;";
 const WINIT_DEPENDENCY: &str =
     "flutter-shell-winit = { path = \"../.dart_tool/flutter_rs/sdk/crates/flutter-shell-winit\" }";
 const DESKTOP_DEPENDENCIES: &str = "[target.'cfg(not(target_os = \"android\"))'.dependencies]";
+const LEGACY_WAYLAND_PATCH: &str =
+    "winit-wayland = { path = \"../.dart_tool/flutter_rs/sdk/third_party/winit-wayland\" }";
+const LEGACY_HAL_PATCH: &str =
+    "wgpu-hal = { path = \"../.dart_tool/flutter_rs/sdk/third_party/wgpu-hal\" }";
 
 /// Moves older runners' desktop shell dependency out of Android's graph.
 fn with_desktop_winit(manifest: &str) -> String {
@@ -59,27 +62,40 @@ fn with_desktop_winit(manifest: &str) -> String {
     manifest
 }
 
-/// Upgrade the tool-owned desktop dependency table on existing runners.
-/// Returns whether the HAL lockfile update must run after plugin setup.
+/// Upgrade the tool-owned desktop dependencies on existing runners.
+/// Returns whether to refresh the lockfile after plugin setup.
 pub fn ensure_desktop(project: &Project) -> Result<bool> {
     let path = project.runner_dir().join("Cargo.toml");
     let original = fs::read_to_string(&path)?;
-    let mut updated = with_shared_plugins(&with_desktop_winit(&original));
-    let hal_header = "[patch.\"https://github.com/gfx-rs/wgpu.git\"]";
-    let hal_dependency =
-        "wgpu-hal = { path = \"../.dart_tool/flutter_rs/sdk/third_party/wgpu-hal\" }";
-    let needs_hal = !updated
-        .lines()
-        .any(|line| line.trim_start().starts_with("wgpu-hal ="));
-    if needs_hal {
-        if updated.contains(hal_header) {
-            updated = updated.replacen(hal_header, &format!("{hal_header}\n{hal_dependency}"), 1);
-        } else {
-            updated.push_str(&format!("\n{hal_header}\n{hal_dependency}\n"));
+    let original = original.replace("\r\n", "\n");
+    let mut updated: String = original
+        .split_inclusive('\n')
+        .filter(|line| ![LEGACY_WAYLAND_PATCH, LEGACY_HAL_PATCH].contains(&line.trim()))
+        .collect();
+    let removed_patches = updated != original;
+    let needs_lock_refresh = match fs::read_to_string(project.runner_dir().join("Cargo.lock")) {
+        Ok(lock) => {
+            // Retry after a failed dependency resolution even if the manifest
+            // was already migrated. Old path entries have no source field.
+            removed_patches
+                || lock.contains("name = \"wgpu-hal\"\nversion = \"30.0.0\"\ndependencies = [")
+                || lock.contains("name = \"winit-wayland\"\nversion = \"0.31.0-beta.2\"\ndependencies = [")
+                || lock.contains("name = \"wgpu\"\nversion = \"30.0.0\"\nsource = \"git+https://github.com/gfx-rs/wgpu.git?rev=014d9e8")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if removed_patches {
+        // The standard manifest ended with a table containing only the HAL
+        // patch. Keep the table if the application has added other entries.
+        let hal_header = "[patch.\"https://github.com/gfx-rs/wgpu.git\"]";
+        if let Some(prefix) = updated.trim_end().strip_suffix(hal_header) {
+            updated = format!("{}\n", prefix.trim_end());
         }
     }
+    let updated = with_shared_plugins(&with_desktop_winit(&updated));
     write_if_changed(&path, &updated)?;
-    Ok(needs_hal && project.runner_dir().join("Cargo.lock").is_file())
+    Ok(needs_lock_refresh)
 }
 
 /// Fix runners generated while the plugin block followed the Linux table.
@@ -204,7 +220,7 @@ fn is_plugins_declaration(line: &str) -> bool {
 }
 
 /// Brings the runner up to date for Android builds.
-pub fn ensure(project: &Project) -> Result<()> {
+pub fn ensure(project: &Project) -> Result<bool> {
     let runner = project.runner_dir();
     let cargo_toml = runner.join("Cargo.toml");
     let lib_rs = runner.join("src").join("lib.rs");
@@ -224,15 +240,7 @@ pub fn ensure(project: &Project) -> Result<()> {
         &TEMPLATE.replace("{{projectName}}", &project.name),
     )?;
 
-    if manifest_changed {
-        // Cargo.lock must know the new dependencies, or `cargo build --locked`
-        // on any platform fails afterwards.
-        MetadataCommand::new()
-            .manifest_path(&cargo_toml)
-            .exec()
-            .map_err(|e| anyhow!("cannot resolve the Android runner dependencies: {e}"))?;
-    }
-    Ok(())
+    Ok(manifest_changed)
 }
 
 #[cfg(test)]
@@ -242,7 +250,7 @@ mod tests {
     const MANIFEST: &str = "[package]\nname = \"demo\"\n\n[lints.rust]\nx = 1\n";
 
     #[test]
-    fn desktop_migration_installs_the_required_hal_patch_once() {
+    fn desktop_migration_removes_only_the_generated_patches() {
         let dir = crate::util::testing::tempdir("desktop_hal_migration");
         let project = Project {
             dir,
@@ -251,17 +259,21 @@ mod tests {
         };
         fs::create_dir_all(project.runner_dir()).unwrap();
         let manifest = project.runner_dir().join("Cargo.toml");
-        fs::write(&manifest, format!("[dependencies]\n{WINIT_DEPENDENCY}\n")).unwrap();
-        ensure_desktop(&project).unwrap();
+        let legacy = format!(
+            "[dependencies]\n{WINIT_DEPENDENCY}\n\n[patch.crates-io]\n{LEGACY_WAYLAND_PATCH}\nother = {{ path = \"custom\" }}\n\n[patch.\"https://github.com/gfx-rs/wgpu.git\"]\n{LEGACY_HAL_PATCH}\n"
+        );
+        fs::write(&manifest, &legacy).unwrap();
+        assert!(!ensure_desktop(&project).unwrap());
         let first = fs::read_to_string(&manifest).unwrap();
-        assert!(first.contains("sdk/third_party/wgpu-hal"));
-        assert_eq!(first.matches("wgpu-hal =").count(), 1);
-        ensure_desktop(&project).unwrap();
+        assert!(!first.contains("sdk/third_party/"));
+        assert!(!first.contains("[patch.\"https://github.com/gfx-rs/wgpu.git\"]"));
+        assert!(first.contains("[patch.crates-io]\nother = { path = \"custom\" }"));
+        assert!(!ensure_desktop(&project).unwrap());
         assert_eq!(fs::read_to_string(manifest).unwrap(), first);
     }
 
     #[test]
-    fn desktop_migration_defers_cargo_until_plugin_paths_exist() {
+    fn desktop_migration_retries_lock_refresh_after_manifest_was_updated() {
         let project = Project {
             dir: crate::util::testing::tempdir("desktop_deferred_update"),
             name: "demo".into(),
@@ -270,14 +282,13 @@ mod tests {
         fs::create_dir_all(project.runner_dir()).unwrap();
         let manifest = project.runner_dir().join("Cargo.toml");
         fs::write(&manifest, "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nplugin = { path = \"missing-plugin\" }\n").unwrap();
-        fs::write(project.runner_dir().join("Cargo.lock"), "version = 4\n").unwrap();
-        // A Cargo invocation here would fail on the intentionally missing path.
+        let lock = project.runner_dir().join("Cargo.lock");
+        fs::write(&lock, "version = 4\n\n[[package]]\nname = \"wgpu-hal\"\nversion = \"30.0.0\"\ndependencies = []\n").unwrap();
+        // The manifest may be migrated even though Cargo failed on a missing
+        // plugin directory. The old lock still needs to be refreshed.
         assert!(ensure_desktop(&project).unwrap());
-        assert!(
-            fs::read_to_string(manifest)
-                .unwrap()
-                .contains("sdk/third_party/wgpu-hal")
-        );
+        fs::write(lock, "version = 4\n").unwrap();
+        assert!(!ensure_desktop(&project).unwrap());
     }
 
     #[test]

@@ -183,14 +183,18 @@ uses the managed Windows x64 SDK. Its Flutter tools are cached under
 Each project downloads `flutter-rust-windows-x64.tar.gz` for its physical shell
 sources and matching debug/release engines. Profile remains a local-engine
 workflow; the Windows distribution currently ships debug and release.
-`package_windows_sdk.py` stages complete compiler tools and both patched Rust
-source dependencies. Flutter packaging requires `--version-tag`, fetches its
+`package_windows_sdk.py` stages complete compiler tools and the shell sources.
+Flutter packaging requires `--version-tag`, fetches its
 history and validates the SDK's numeric version before archiving. GitHub Actions
 builds generated apps using the extracted archives before publishing them alongside `rlutter.exe` and checksums.
 
-Runner version 10 updates the desktop dependency table, MSVC link arguments and
-the required vendored wgpu-hal patch. Migrating an existing runner with a lockfile
-updates only wgpu-hal offline. Windows uses symlinks where possible and copy
+The CLI migrates existing runners by removing the generated wgpu-hal and
+winit-wayland path patches and refreshing their lockfiles. Install the matching
+CLI and BETA SDK together when upgrading from a release with those patches.
+App and plugin code that uses wgpu directly must also adopt the wgpu 31 APIs:
+set `texture_binding_view_dimension` in texture descriptors (use `None` for
+the default), and handle the optional submission index returned by `GpuQueue::submit`.
+Windows uses symlinks where possible and copy
 fallback otherwise; the small flutter_patched_sdk directory is always physical
 because the AOT frontend rejects its directory symlink in the tested setup.
 
@@ -252,8 +256,8 @@ checks all three Linux build modes and verifies ordinary release has no endpoint
 
 The BETA workflow includes GPU-free Linux/Windows schema tests, a Linux llvmpipe
 render/host/agent/video lane, and extracted-SDK positive/negative scenarios before
-publication. Package sources with `tools/package_sdk_sources.py`; it includes both
-patched dependencies, the optional Dart bridge, protocol documentation, and
+publication. Package sources with `tools/package_sdk_sources.py`; it includes the
+shell crates, the optional Dart bridge, protocol documentation, and
 agent skills under `skills/`, and rejects mixed engine ABI or
 build-mode metadata. Engine packaging reads metadata from the compiled library.
 The Windows CPU lane does not certify Windows headless execution. Windows agent

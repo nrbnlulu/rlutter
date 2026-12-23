@@ -74,6 +74,7 @@ impl OffscreenReadback {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let staging = context.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some("Rust shell offscreen feasibility readback"),
@@ -119,7 +120,11 @@ impl OffscreenReadback {
                 depth_or_array_layers: 1,
             },
         );
-        let submission = self.context.shared_queue().submit([encoder.finish()]);
+        let submission = self
+            .context
+            .shared_queue()
+            .submit([encoder.finish()])
+            .ok_or("offscreen readback submission failed")?;
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         self.staging
             .map_async(wgpu::MapMode::Read, .., move |result| {
