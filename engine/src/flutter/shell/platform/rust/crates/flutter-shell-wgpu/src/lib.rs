@@ -486,16 +486,16 @@ mod vulkan {
             Some(())
         }
 
-        fn back_off_acquire(&mut self, request_frame: &Arc<dyn Fn() + Send + Sync>) {
+        /// Makes acquires fail fast for a while, then runs `wake`.
+        fn back_off_acquire(&mut self, wake: impl FnOnce() + Send + 'static) {
             let backoff = ACQUIRE_BACKOFF_BASE
                 .saturating_mul(1 << self.acquire_timeouts.min(4))
                 .min(ACQUIRE_BACKOFF_MAX);
             self.acquire_timeouts = self.acquire_timeouts.saturating_add(1);
             self.acquire_stalled_until = Some(Instant::now() + backoff);
-            let request_frame = Arc::clone(request_frame);
             std::thread::spawn(move || {
                 std::thread::sleep(backoff);
-                request_frame();
+                wake();
             });
         }
 
@@ -513,7 +513,10 @@ mod vulkan {
                 }
                 Some(error) if is_surface_configure_timeout(&error) => {
                     self.configuration_needs_retry = true;
-                    self.back_off_acquire(request_frame);
+                    // A view whose first configure failed has nothing on
+                    // screen and may be idle, so force a frame.
+                    let request_frame = Arc::clone(request_frame);
+                    self.back_off_acquire(move || request_frame());
                     eprintln!(
                         "Flutter Rust Vulkan surface configure ({reason}, {}x{}) found the GPU queue still busy; retrying (timeouts={})",
                         config.width, config.height, self.acquire_timeouts
@@ -1752,7 +1755,13 @@ mod vulkan {
                 // Plugin threads submit to this queue too. A submission made
                 // while configure waits for the queue to drain makes wgpu
                 // report GpuWaitTimeout, and the wait-idle that configure
-                // performs needs exclusive queue access.
+                // performs needs exclusive queue access. configure also runs
+                // completed wgpu callbacks before returning; the lock lets
+                // this thread take it again if they use the queue.
+                //
+                // wgpu drops those callbacks without running them when it
+                // returns GpuWaitTimeout, so the retry below is only a last
+                // resort and must not be relied on to replace this lock.
                 let _queue = self.context.queue.lock();
                 surface.configure(device, configuration);
             }
@@ -1839,7 +1848,11 @@ mod vulkan {
                 wgpu::CurrentSurfaceTexture::Suboptimal(texture) => (texture, true),
                 status => {
                     if matches!(status, wgpu::CurrentSurfaceTexture::Timeout) {
-                        state.back_off_acquire(&self.request_frame);
+                        // Only wake this window. A stalled window can stay
+                        // stalled indefinitely, and a forced frame would
+                        // repaint every view on each retry.
+                        let window = Arc::clone(&presentable.window);
+                        state.back_off_acquire(move || window.request_redraw());
                     }
                     eprintln!(
                         "Flutter Rust Vulkan acquire ({requested_width}x{requested_height}): {status:?} after {} ms, timeouts={}, frames skipped by backoff={skipped}",
