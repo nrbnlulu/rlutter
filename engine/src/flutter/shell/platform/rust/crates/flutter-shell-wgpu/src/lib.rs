@@ -96,6 +96,7 @@ mod vulkan {
     /// Rust reference from escaping the handoff into C++.
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub struct GpuBroker {
+        request_frame: Arc<dyn Fn() + Send + Sync>,
         context: std::sync::Arc<GpuContext>,
         // Swappable as a pair so `recreate_surface` can replace both without
         // moving (and thereby invalidating the address of) the `GpuBroker`
@@ -404,8 +405,12 @@ mod vulkan {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[derive(Default)]
     struct SurfaceState {
         configuration: Option<wgpu::SurfaceConfiguration>,
+        // Even a failed wgpu configure updates its API-side texture metadata.
+        // Require a successful configure before acquiring from this surface again.
+        configuration_needs_retry: bool,
         // Holds the acquired frame between `acquire_image` and `present_image`.
         // wgpu must not destroy the swapchain image while Impeller is drawing
         // into it through the raw handle handed to C++.
@@ -423,17 +428,121 @@ mod vulkan {
         // `GpuBroker::recreate_surface` has replaced it. Acquiring or
         // presenting during this window would touch a dead swapchain.
         suspended: bool,
-        // `get_current_texture` blocks the raster thread for wgpu's fixed
+        // `get_current_texture` can block the raster thread for wgpu's fixed
         // one-second frame timeout whenever the compositor is not releasing
         // swapchain images (a hidden / occluded / tab-grouped window). All
         // views share one raster thread, so every such view stalls every
         // other view for a second per frame. After a timeout, further
         // acquires fail fast until this deadline, which backs off
-        // exponentially while the view stays stalled.
+        // exponentially while the view stays stalled. Surface configure
+        // timeouts use the same backoff.
         acquire_stalled_until: Option<Instant>,
         acquire_timeouts: u32,
         // Diagnostics: acquires skipped by the backoff since the last probe.
         acquire_skipped: u32,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    impl SurfaceState {
+        fn configure_for_acquire(
+            &mut self,
+            width: u32,
+            height: u32,
+            configure: impl FnOnce(&mut Self, &wgpu::SurfaceConfiguration, &str) -> Option<()>,
+        ) -> Option<()> {
+            let matches_size = |config: &wgpu::SurfaceConfiguration| {
+                config.width == width && config.height == height
+            };
+            let deferred_matches = self
+                .deferred_configuration
+                .as_ref()
+                .is_some_and(matches_size);
+            let size_matches = self.configuration.as_ref().is_some_and(matches_size);
+            if self.configuration_needs_retry || !size_matches {
+                let mut config = if deferred_matches {
+                    self.deferred_configuration.clone()?
+                } else {
+                    self.configuration
+                        .clone()
+                        .or_else(|| self.deferred_configuration.clone())?
+                };
+                config.width = width;
+                config.height = height;
+                let reason = if self.configuration.is_none() {
+                    "initial"
+                } else if size_matches {
+                    "retry"
+                } else {
+                    "resize"
+                };
+                configure(self, &config, reason)?;
+                self.configuration = Some(config);
+            }
+            // Consume only the deferred request for this layer-tree size, and
+            // only once the swapchain is ready. A newer resize stays pending.
+            if deferred_matches {
+                self.deferred_configuration = None;
+            }
+            Some(())
+        }
+
+        /// Makes acquires fail fast for a while, then runs `wake`.
+        fn back_off_acquire(&mut self, wake: impl FnOnce() + Send + 'static) {
+            let backoff = ACQUIRE_BACKOFF_BASE
+                .saturating_mul(1 << self.acquire_timeouts.min(4))
+                .min(ACQUIRE_BACKOFF_MAX);
+            self.acquire_timeouts = self.acquire_timeouts.saturating_add(1);
+            self.acquire_stalled_until = Some(Instant::now() + backoff);
+            std::thread::spawn(move || {
+                std::thread::sleep(backoff);
+                wake();
+            });
+        }
+
+        fn finish_configure(
+            &mut self,
+            error: Option<wgpu::Error>,
+            config: &wgpu::SurfaceConfiguration,
+            reason: &str,
+            request_frame: &Arc<dyn Fn() + Send + Sync>,
+        ) -> Option<()> {
+            match error {
+                None => {
+                    self.configuration_needs_retry = false;
+                    Some(())
+                }
+                Some(error) if is_surface_configure_timeout(&error) => {
+                    self.configuration_needs_retry = true;
+                    // A view whose first configure failed has nothing on
+                    // screen and may be idle, so force a frame.
+                    let request_frame = Arc::clone(request_frame);
+                    self.back_off_acquire(move || request_frame());
+                    eprintln!(
+                        "Flutter Rust Vulkan surface configure ({reason}, {}x{}) found the GPU queue still busy; retrying (timeouts={})",
+                        config.width, config.height, self.acquire_timeouts
+                    );
+                    None
+                }
+                Some(error) => panic!("wgpu error: {error}\n"),
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    fn is_surface_configure_timeout(error: &wgpu::Error) -> bool {
+        use wgpu::wgc::{error::ContextError, present::ConfigureSurfaceError};
+
+        let wgpu::Error::Validation { source, .. } = error else {
+            return false;
+        };
+        let Some(context) = source.downcast_ref::<ContextError>() else {
+            return false;
+        };
+        context.fn_ident == "Surface::configure"
+            && matches!(
+                context.source.downcast_ref::<ConfigureSurfaceError>(),
+                Some(ConfigureSurfaceError::GpuWaitTimeout)
+            )
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -1341,15 +1450,17 @@ mod vulkan {
         pub fn new(
             window: std::sync::Arc<dyn winit::window::Window>,
             presentation_stats_path: Option<PathBuf>,
+            request_frame: impl Fn() + Send + Sync + 'static,
         ) -> Result<Self, String> {
             let context = GpuContext::new_for_window(&window)?;
-            Self::from_context(context, window, presentation_stats_path)
+            Self::from_context(context, window, presentation_stats_path, request_frame)
         }
 
         pub fn from_context(
             context: std::sync::Arc<GpuContext>,
             window: std::sync::Arc<dyn winit::window::Window>,
             presentation_stats_path: Option<PathBuf>,
+            request_frame: impl Fn() + Send + Sync + 'static,
         ) -> Result<Self, String> {
             // SAFETY: the broker retains the window until after this surface
             // has been destroyed.
@@ -1373,20 +1484,12 @@ mod vulkan {
                 .map(Mutex::new);
             Ok(Self {
                 context,
+                request_frame: Arc::new(request_frame),
                 presentable: parking_lot::RwLock::new(Presentable {
                     surface: Some(surface),
                     window,
                 }),
-                surface_state: Mutex::new(SurfaceState {
-                    configuration: None,
-                    pending_frame: None,
-                    deferred_configuration: None,
-                    retired_frames: VecDeque::new(),
-                    suspended: false,
-                    acquire_stalled_until: None,
-                    acquire_timeouts: 0,
-                    acquire_skipped: 0,
-                }),
+                surface_state: Mutex::new(SurfaceState::default()),
                 presentation_stats,
             })
         }
@@ -1434,11 +1537,17 @@ mod vulkan {
             let mut state = self.surface_state.lock();
             self.destroy_all_frames(&mut state);
             state.configuration = None;
+            state.configuration_needs_retry = false;
             state.deferred_configuration = None;
-            *self.presentable.write() = Presentable {
-                surface: Some(surface),
-                window,
-            };
+            let previous = std::mem::replace(
+                &mut *self.presentable.write(),
+                Presentable {
+                    surface: Some(surface),
+                    window,
+                },
+            );
+            // `previous.window` stays alive until its surface is gone.
+            self.drop_surface(previous.surface);
             state.suspended = false;
             Ok(())
         }
@@ -1488,9 +1597,18 @@ mod vulkan {
             let mut state = self.surface_state.lock();
             state.suspended = true;
             self.destroy_all_frames(&mut state);
-            self.presentable.write().surface.take();
+            let surface = self.presentable.write().surface.take();
+            self.drop_surface(surface);
             state.configuration = None;
+            state.configuration_needs_retry = false;
             state.deferred_configuration = None;
+        }
+
+        /// Dropping a configured surface calls `vkDeviceWaitIdle`, which
+        /// needs exclusive access to the queue that plugin threads share.
+        fn drop_surface(&self, surface: Option<wgpu::Surface<'static>>) {
+            let _queue = self.context.queue.lock();
+            drop(surface);
         }
 
         fn create_frame_sync(&self) -> Option<FrameSync> {
@@ -1624,6 +1742,38 @@ mod vulkan {
             Ok(())
         }
 
+        fn try_configure_surface(
+            &self,
+            state: &mut SurfaceState,
+            surface: &wgpu::Surface<'_>,
+            configuration: &wgpu::SurfaceConfiguration,
+            reason: &str,
+        ) -> Option<()> {
+            let device = &self.context.device;
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            {
+                // Plugin threads submit to this queue too. A submission made
+                // while configure waits for the queue to drain makes wgpu
+                // report GpuWaitTimeout, and the wait-idle that configure
+                // performs needs exclusive queue access. configure also runs
+                // completed wgpu callbacks before returning; the lock lets
+                // this thread take it again if they use the queue.
+                //
+                // wgpu drops those callbacks without running them when it
+                // returns GpuWaitTimeout, so the retry below is only a last
+                // resort and must not be relied on to replace this lock.
+                let _queue = self.context.queue.lock();
+                surface.configure(device, configuration);
+            }
+            // On native wgpu, popping the scope returns a synchronously ready result.
+            state.finish_configure(
+                pollster::block_on(scope.pop()),
+                configuration,
+                reason,
+                &self.request_frame,
+            )
+        }
+
         /// Acquires the next swapchain image for Impeller to draw into.
         ///
         /// The returned handle stays valid until [`Self::present_image`] is
@@ -1661,40 +1811,18 @@ mod vulkan {
             // color image with depth/stencil attachments from this older
             // layer-tree generation. Configure this acquire to the requested
             // generation and retain a newer deferred size for the next frame.
-            let deferred_matches_request =
-                state
-                    .deferred_configuration
-                    .as_ref()
-                    .is_some_and(|configuration| {
-                        configuration.width == requested_width
-                            && configuration.height == requested_height
-                    });
-            let configuration_changed = state.configuration.as_ref().is_none_or(|configuration| {
-                configuration.width != requested_width || configuration.height != requested_height
-            });
-            if configuration_changed {
-                let mut configuration = if deferred_matches_request {
-                    state.deferred_configuration.take()?
-                } else {
-                    state
-                        .configuration
-                        .clone()
-                        .or_else(|| state.deferred_configuration.clone())?
-                };
-                configuration.width = requested_width;
-                configuration.height = requested_height;
-                while let Some(retired) = state.retired_frames.pop_front() {
-                    if !self.wait_and_destroy(retired) {
-                        return None;
+            state.configure_for_acquire(
+                requested_width,
+                requested_height,
+                |state, configuration, reason| {
+                    while let Some(retired) = state.retired_frames.pop_front() {
+                        if !self.wait_and_destroy(retired) {
+                            return None;
+                        }
                     }
-                }
-                surface.configure(&self.context.device, &configuration);
-                state.configuration = Some(configuration);
-            } else if deferred_matches_request {
-                // A matching deferred request has now reached its layer-tree
-                // generation; the existing swapchain already has that size.
-                state.deferred_configuration = None;
-            }
+                    self.try_configure_surface(state, surface, configuration, reason)
+                },
+            )?;
             // Three pairs cover the configured two-frame surface latency plus
             // the frame being acquired. Recycle the oldest pair only after its
             // consuming submission has completed.
@@ -1710,36 +1838,21 @@ mod vulkan {
             let swapchain_started = started.map(|_| Instant::now());
             let probe_started = Instant::now();
             let skipped = std::mem::take(&mut state.acquire_skipped);
-            let (surface_texture, suboptimal) = match surface.get_current_texture() {
+            let mut status = surface.get_current_texture();
+            if matches!(status, wgpu::CurrentSurfaceTexture::Outdated) {
+                self.try_configure_surface(&mut state, surface, &configuration, "outdated")?;
+                status = surface.get_current_texture();
+            }
+            let (surface_texture, suboptimal) = match status {
                 wgpu::CurrentSurfaceTexture::Success(texture) => (texture, false),
                 wgpu::CurrentSurfaceTexture::Suboptimal(texture) => (texture, true),
-                wgpu::CurrentSurfaceTexture::Outdated => {
-                    surface.configure(&self.context.device, &configuration);
-                    match surface.get_current_texture() {
-                        wgpu::CurrentSurfaceTexture::Success(texture) => (texture, false),
-                        wgpu::CurrentSurfaceTexture::Suboptimal(texture) => (texture, true),
-                        status => {
-                            eprintln!(
-                                "Flutter Rust Vulkan acquire after outdated-surface reconfiguration ({requested_width}x{requested_height}): {status:?}"
-                            );
-                            return None;
-                        }
-                    }
-                }
                 status => {
                     if matches!(status, wgpu::CurrentSurfaceTexture::Timeout) {
-                        let backoff = ACQUIRE_BACKOFF_BASE
-                            .saturating_mul(1 << state.acquire_timeouts.min(4))
-                            .min(ACQUIRE_BACKOFF_MAX);
-                        state.acquire_timeouts = state.acquire_timeouts.saturating_add(1);
-                        state.acquire_stalled_until = Some(Instant::now() + backoff);
-                        // Nothing else would ask this view for another frame
-                        // if it stays idle, so schedule one probe.
+                        // Only wake this window. A stalled window can stay
+                        // stalled indefinitely, and a forced frame would
+                        // repaint every view on each retry.
                         let window = Arc::clone(&presentable.window);
-                        std::thread::spawn(move || {
-                            std::thread::sleep(backoff);
-                            window.request_redraw();
-                        });
+                        state.back_off_acquire(move || window.request_redraw());
                     }
                     eprintln!(
                         "Flutter Rust Vulkan acquire ({requested_width}x{requested_height}): {status:?} after {} ms, timeouts={}, frames skipped by backoff={skipped}",

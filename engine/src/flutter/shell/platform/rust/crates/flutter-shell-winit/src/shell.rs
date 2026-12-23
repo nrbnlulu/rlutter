@@ -1058,6 +1058,17 @@ fn complete_cpp_platform_message(response: PendingPlatformResponse, envelope: &[
         )
     }
 }
+
+fn surface_retry_callback(
+    events: &HostEventSender,
+    view_id: FlutterRustViewId,
+) -> impl Fn() + Send + Sync + 'static {
+    let events = events.clone();
+    move || {
+        let _ = events.send_event(HostEvent::SurfaceRetryRequested(view_id));
+    }
+}
+
 fn send_cpp_vsync(shell: *mut c_void, frame_interval_nanos: u64) {
     unsafe extern "C" {
         fn FlutterRustShellOnVsync(shell: *mut c_void, frame_interval_nanos: u64);
@@ -4917,6 +4928,7 @@ impl ApplicationHandler for ShellApplication {
                 GpuBroker::new(
                     Arc::clone(&window),
                     self.config.presentation_stats_path.clone(),
+                    surface_retry_callback(&self.host_events, FlutterRustViewId::IMPLICIT),
                 )
                 .expect("winit Vulkan surface creation failed"),
             );
@@ -5878,6 +5890,24 @@ impl ShellApplication {
                     }
                 }
                 HostEvent::MainThreadTask(task) => task(),
+                HostEvent::SurfaceRetryRequested(view_id) => {
+                    let shell = {
+                        let windows = self.windows.borrow();
+                        windows.shell.filter(|_| {
+                            windows.view_windows.contains_key(&view_id)
+                                && !windows.removing_views.contains(&view_id)
+                        })
+                    };
+                    if let Some(shell) = shell {
+                        // RedrawRequested only delivers an armed vsync. Use
+                        // the existing forced repaint path so even an idle
+                        // view can recover after a failed first acquire.
+                        unsafe extern "C" {
+                            fn FlutterRustShellRequestObservationFrame(shell: *mut c_void) -> u64;
+                        }
+                        unsafe { FlutterRustShellRequestObservationFrame(shell) };
+                    }
+                }
                 HostEvent::ViewOperationCompleted {
                     view_id,
                     operation,
@@ -6095,6 +6125,7 @@ impl WindowRegistry {
             context,
             Arc::clone(&window),
             stats_path,
+            surface_retry_callback(&self.event_proxy, view_id),
         )?);
         let size = window.surface_size();
         gpu_broker.configure(size.width, size.height)?;
@@ -6195,6 +6226,7 @@ impl WindowRegistry {
             context,
             Arc::clone(&window),
             stats_path,
+            surface_retry_callback(&self.event_proxy, view_id),
         )?);
         let size = window.surface_size();
         gpu_broker.configure(size.width, size.height)?;

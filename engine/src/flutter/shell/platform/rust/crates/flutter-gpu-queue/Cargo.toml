@@ -21,3 +21,7 @@ wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febf
 [target.'cfg(target_os = "macos")'.dependencies]
 ash = "=0.38.0"
 wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febfa4888694c0b70565b2f5", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
+
+# The noop backend lets the lock tests run without a GPU.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dev-dependencies]
+wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febfa4888694c0b70565b2f5", default-features = false, features = ["std", "noop"] }

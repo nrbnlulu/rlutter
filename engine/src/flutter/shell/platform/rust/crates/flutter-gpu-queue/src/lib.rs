@@ -18,12 +18,17 @@
 ))]
 mod imp {
     use ash::vk;
-    use parking_lot::RwLock;
-    use std::{ffi::c_void, marker::PhantomData};
+    use parking_lot::{Mutex, RwLock};
+    use std::{
+        ffi::c_void,
+        marker::PhantomData,
+        thread::{self, ThreadId},
+    };
 
     /// Engine-provided lock functions guarding the shared `VkQueue`.
     ///
-    /// `lock` and `unlock` are called on the same thread, never re-entrantly.
+    /// `lock` and `unlock` are called on the same thread, never re-entrantly:
+    /// [`SharedQueue`] counts nested guards itself.
     #[derive(Clone, Copy)]
     pub struct QueueLockHooks {
         pub user_data: *mut c_void,
@@ -40,18 +45,35 @@ mod imp {
     /// are installed (before the engine exists, or after it shut down).
     #[must_use = "the queue is only protected while the guard is alive"]
     pub struct QueueGuard<'a> {
-        hooks: Option<QueueLockHooks>,
+        // `None` when no hooks were installed, so there is nothing to release.
+        queue: Option<&'a SharedQueue>,
         // Not Send: the engine mutex must be released on the locking thread.
-        _not_send: PhantomData<(&'a (), *mut ())>,
+        _not_send: PhantomData<*mut ()>,
     }
 
     impl Drop for QueueGuard<'_> {
         fn drop(&mut self) {
-            if let Some(hooks) = self.hooks {
+            let Some(queue) = self.queue else { return };
+            let mut holder = queue.holder.lock();
+            let held = holder.as_mut().expect("a queue guard outlived its lock");
+            held.guards -= 1;
+            if held.guards == 0 {
+                let hooks = held.hooks;
+                // Clear before unlocking: the next thread records itself as
+                // soon as it has the engine mutex.
+                *holder = None;
+                drop(holder);
                 // SAFETY: paired with the `lock` call in `SharedQueue::lock`.
                 unsafe { (hooks.unlock)(hooks.user_data) };
             }
         }
+    }
+
+    /// The thread that currently has the engine mutex.
+    struct Holder {
+        thread: ThreadId,
+        guards: usize,
+        hooks: QueueLockHooks,
     }
 
     /// A semaphore the next submission must wait on.
@@ -66,6 +88,7 @@ mod imp {
     pub struct SharedQueue {
         queue: wgpu::Queue,
         hooks: RwLock<Option<QueueLockHooks>>,
+        holder: Mutex<Option<Holder>>,
     }
 
     impl SharedQueue {
@@ -73,6 +96,7 @@ mod imp {
             Self {
                 queue,
                 hooks: RwLock::new(None),
+                holder: Mutex::new(None),
             }
         }
 
@@ -91,18 +115,33 @@ mod imp {
             *self.hooks.write() = None;
         }
 
-        /// Takes the queue lock. Not re-entrant: do not call other
-        /// `SharedQueue` methods while a guard is alive.
+        /// Takes the queue lock. A thread that already holds it may take it
+        /// again: wgpu runs map and submitted-work callbacks synchronously
+        /// inside `submit`, `poll` and `Surface::configure`, and those may use
+        /// the queue.
         pub fn lock(&self) -> QueueGuard<'_> {
-            let hooks = *self.hooks.read();
-            if let Some(hooks) = hooks {
-                // SAFETY: guaranteed valid by `install_lock_hooks`.
-                unsafe { (hooks.lock)(hooks.user_data) };
-            }
-            QueueGuard {
-                hooks,
+            let guard = |queue| QueueGuard {
+                queue,
                 _not_send: PhantomData,
+            };
+            let thread = thread::current().id();
+            if let Some(held) = self.holder.lock().as_mut()
+                && held.thread == thread
+            {
+                held.guards += 1;
+                return guard(Some(self));
             }
+            let Some(hooks) = *self.hooks.read() else {
+                return guard(None);
+            };
+            // SAFETY: guaranteed valid by `install_lock_hooks`.
+            unsafe { (hooks.lock)(hooks.user_data) };
+            *self.holder.lock() = Some(Holder {
+                thread,
+                guards: 1,
+                hooks,
+            });
+            guard(Some(self))
         }
 
         /// Submits command buffers.
@@ -124,6 +163,7 @@ mod imp {
             signals: &[vk::Semaphore],
             commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
         ) -> Option<wgpu::SubmissionIndex> {
+            let commands: Vec<_> = commands.into_iter().collect();
             let _guard = self.lock();
             {
                 // SAFETY: the HAL queue is only used to register semaphores.
