@@ -357,6 +357,79 @@ fn direct_pixel_upload_preserves_padded_rows_and_can_mix_with_staged_writes() {
 }
 
 #[test]
+#[ignore = "requires a Vulkan device; verifies the acquired frame by GPU readback"]
+fn acquire_takes_the_newest_frame_and_recycles_older_ones() {
+    let context = GpuContext::create(Headless).unwrap();
+    for direct in [false, true] {
+        let ring = context.create_pixel_buffer_texture_ring(64, 1).unwrap();
+        let notices = Arc::new(AtomicU8::new(0));
+        let counted = Arc::clone(&notices);
+        ring.set_registration(1, move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        let readback = context.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("newest frame readback"),
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        // Flutter paints less often than this producer publishes. Every slot
+        // ends up queued and the producer sees ordinary backpressure.
+        for value in 1..=3 {
+            let frame = PixelBufferTextureBackendHandle::try_next_frame(&*ring).unwrap();
+            if direct {
+                frame
+                    .write_pixels_direct(Box::new(move |mut pixels, _| {
+                        pixels.slice(..256).fill(value)
+                    }))
+                    .unwrap();
+            } else {
+                frame
+                    .write_pixels(Box::new(move |pixels, _| pixels.fill(value)))
+                    .unwrap();
+            }
+            frame.present().unwrap();
+        }
+        assert_eq!(notices.load(Ordering::SeqCst), 3);
+        assert!(matches!(
+            PixelBufferTextureBackendHandle::try_next_frame(&*ring),
+            Err(PluginError::Busy)
+        ));
+        // Flutter coalesced the three notices into one paint. It must show
+        // the newest frame, and the producer must be able to continue.
+        consume_pixel_frame_with_readback(&ring, Some(&readback));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        readback.map_async(wgpu::MapMode::Read, .., move |result| {
+            sender.send(result).unwrap()
+        });
+        context
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .unwrap();
+        receiver.recv().unwrap().unwrap();
+        assert!(
+            readback
+                .get_mapped_range(..)
+                .unwrap()
+                .iter()
+                .all(|&b| b == 3)
+        );
+        readback.unmap();
+        assert!(ring.inner.state.lock().ready.is_empty());
+        // The two superseded slots are the producer's again, whether or not
+        // the painted slot has been recycled yet.
+        let first = PixelBufferTextureBackendHandle::try_next_frame(&*ring).unwrap();
+        let second = PixelBufferTextureBackendHandle::try_next_frame(&*ring).unwrap();
+        drop((first, second));
+        ring.release_gpu_resources();
+    }
+}
+
+#[test]
 #[ignore = "requires a Vulkan device; run explicitly with Vulkan validation"]
 fn pixel_upload_reuses_aligned_and_unaligned_slots() {
     let context = GpuContext::create(Headless).unwrap();
