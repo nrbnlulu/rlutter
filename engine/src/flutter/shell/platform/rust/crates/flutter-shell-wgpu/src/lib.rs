@@ -1214,20 +1214,34 @@ mod vulkan {
             let should_send = {
                 let mut state = self.state.lock();
                 state.ready.retain(|ready| *ready != index);
-                let Some(slot) = state.slots.get_mut(index) else {
-                    return;
-                };
-                if slot.state != TextureSlotState::Ready {
-                    return;
-                }
-                slot.render_task = None;
-                slot.pixels_written = false;
-                slot.state = TextureSlotState::Available;
-                true
+                Self::discard_ready(&mut state, index)
             };
             if should_send {
                 self.return_available(index);
             }
+        }
+
+        /// Makes every queued frame available again. The caller holds the
+        /// ring lock; producers waiting for a slot wake up immediately.
+        fn recycle_ready(&self, state: &mut TextureRingState) {
+            for index in std::mem::take(&mut state.ready) {
+                if Self::discard_ready(state, index) {
+                    self.return_available(index);
+                }
+            }
+        }
+
+        fn discard_ready(state: &mut TextureRingState, index: usize) -> bool {
+            let Some(slot) = state.slots.get_mut(index) else {
+                return false;
+            };
+            if slot.state != TextureSlotState::Ready {
+                return false;
+            }
+            slot.render_task = None;
+            slot.pixels_written = false;
+            slot.state = TextureSlotState::Available;
+            true
         }
 
         fn return_reserved_slot(&self, index: usize) {
@@ -2119,9 +2133,13 @@ mod vulkan {
             ring.render_pending_clear();
         }
         let mut state = ring.inner.state.lock();
-        let Some(index) = state.ready.pop_front() else {
+        let Some(index) = state.ready.pop_back() else {
             return 0;
         };
+        // Flutter shows only the newest frame, and coalesces frame notices,
+        // so it would never come back for older queued frames. Recycle them
+        // now; otherwise the producer owns no slot and nothing paints again.
+        ring.inner.recycle_ready(&mut state);
         let slot = &mut state.slots[index];
         if slot.state != TextureSlotState::Ready {
             return 0;
