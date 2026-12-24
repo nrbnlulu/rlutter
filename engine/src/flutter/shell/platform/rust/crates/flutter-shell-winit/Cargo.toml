@@ -1,0 +1,67 @@
+[package]
+name = "flutter-shell-winit"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Winit host runtime for the Flutter Rust shell"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+path = "src/lib.rs"
+
+[features]
+# Explicit build-time opt-in, including release/AOT applications.
+agent-monitor = []
+
+[dependencies]
+flutter-shell-agent = { path = "../flutter-shell-agent", version = "0.1.0" }
+async-trait = "=0.1.89"
+flutter-gpu-queue = { path = "../flutter-gpu-queue", version = "0.1.0" }
+flutter-plugin-sdk = { path = "../flutter-plugin-sdk", version = "0.1.0" }
+flutter-shell-core = { path = "../flutter-shell-core", version = "0.1.0" }
+flutter-shell-wgpu = { path = "../flutter-shell-wgpu", version = "0.1.0" }
+log = "=0.4.33"
+parking_lot = "=0.12.5"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.149"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "=0.6.2"
+wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan"] }
+wayland-sys = { version = "=0.31.11", features = ["client", "dlopen"] }
+winit = { version = "=0.31.0-beta.5", default-features = false, features = [
+  "wayland",
+  "wayland-csd-adwaita",
+  "wayland-dlopen",
+  "x11",
+] }
+x11-dl = "=2.21.0"
+arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.22.4"
+ndk-context = "=0.1.1"
+raw-window-handle = "=0.6.2"
+wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan"] }
+winit = { version = "=0.31.0-beta.5", default-features = false, features = [
+  "android-game-activity",
+] }
+
+# macOS uses winit's AppKit backend and the Vulkan broker on MoltenVK; wgpu
+# builds its Vulkan backend on Apple targets only with `vulkan-portability`.
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = "=0.6.2"
+objc2 = "=0.6.4"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSThread"] }
+arboard = { version = "=3.7.0", default-features = false }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
+winit = { version = "=0.31.0-beta.5", default-features = false }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "=0.6.2"
+arboard = { version = "=3.7.0", default-features = false }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+winit = { version = "=0.31.0-beta.5", default-features = false }
+windows-sys = { version = "=0.61.2", features = ["Win32_Graphics_Dwm", "Win32_System_Performance"] }

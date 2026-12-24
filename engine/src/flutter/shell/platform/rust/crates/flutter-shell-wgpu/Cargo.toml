@@ -1,0 +1,50 @@
+[package]
+name = "flutter-shell-wgpu"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Private wgpu Vulkan broker for the Flutter Rust shell"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = "=0.1.89"
+flutter-shell-core = { path = "../flutter-shell-core", version = "0.1.0" }
+flutter-gpu-queue = { path = "../flutter-gpu-queue", version = "0.1.0" }
+flutter-plugin-sdk = { path = "../flutter-plugin-sdk", version = "0.1.0" }
+tokio = { version = "=1.49.0", default-features = false, features = ["sync"] }
+parking_lot = "=0.12.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = "=0.38.0"
+pollster = "=0.4.0"
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+winit = { version = "=0.31.0-beta.5", default-features = false, features = [
+  "wayland",
+  "wayland-csd-adwaita",
+  "wayland-dlopen",
+  "x11",
+] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ash = "=0.38.0"
+pollster = "=0.4.0"
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+
+# macOS runs the same Vulkan broker on MoltenVK. wgpu builds its Vulkan backend
+# on Apple targets only with `vulkan-portability`; winit uses its AppKit backend.
+[target.'cfg(target_os = "macos")'.dependencies]
+ash = "=0.38.0"
+log = "=0.4.33"
+pollster = "=0.4.0"
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
+winit = { version = "=0.31.0-beta.5", default-features = false }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+ash = "=0.38.0"
+pollster = "=0.4.0"
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+winit = { version = "=0.31.0-beta.5", default-features = false }

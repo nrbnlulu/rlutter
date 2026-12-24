@@ -16,6 +16,7 @@
 #include "impeller/renderer/backend/vulkan/context_vk.h"
 #include "impeller/renderer/backend/vulkan/surface_context_vk.h"
 #include "impeller/renderer/backend/vulkan/swapchain/surface_vk.h"
+#include "impeller/renderer/backend/vulkan/texture_vk.h"
 #include "impeller/renderer/backend/vulkan/texture_wrapper_vk.h"
 #include "impeller/renderer/render_target.h"
 #include "impeller/renderer/surface.h"
@@ -49,6 +50,25 @@ GPUSurfaceVulkanImpeller::~GPUSurfaceVulkanImpeller() = default;
 // |Surface|
 bool GPUSurfaceVulkanImpeller::IsValid() {
   return is_valid_;
+}
+
+// |Surface|
+void GPUSurfaceVulkanImpeller::SetActiveViewId(int64_t view_id) {
+  active_view_id_ = view_id;
+  if (delegate_) {
+    delegate_->SetActiveViewId(view_id);
+  }
+}
+
+void GPUSurfaceVulkanImpeller::SetUIFrameNumber(uint64_t frame_number) {
+  if (delegate_) {
+    delegate_->SetUIFrameNumber(frame_number);
+  }
+}
+
+// |Surface|
+void GPUSurfaceVulkanImpeller::CollectView(int64_t view_id) {
+  view_transients_.erase(view_id);
 }
 
 // |Surface|
@@ -140,7 +160,9 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
   } else {
     FlutterVulkanImage flutter_image = delegate_->AcquireImage(size);
     if (!flutter_image.image) {
-      FML_LOG(ERROR) << "Invalid VkImage given by the embedder.";
+      FML_LOG(ERROR) << "Invalid VkImage given by the embedder for view "
+                     << active_view_id_ << " (" << size.width << "x"
+                     << size.height << ").";
       return nullptr;
     }
     impeller::vk::Format vk_format =
@@ -171,15 +193,40 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
     }
 
     impeller::ISize frame_size{size.width, size.height};
-    if (transients_ == nullptr || transients_size_ != frame_size) {
-      transients_ = std::make_shared<impeller::SwapchainTransientsVK>(
+    auto& entry = view_transients_[active_view_id_];
+    const bool recreated_transients =
+        entry.transients == nullptr || entry.size != frame_size;
+    if (recreated_transients) {
+      entry.transients = std::make_shared<impeller::SwapchainTransientsVK>(
           impeller_context_, desc,
           /*enable_msaa=*/true);
-      transients_size_ = frame_size;
+      entry.size = frame_size;
     }
+#if defined(FML_OS_WIN)
+    // Intel HD 530 (1912) corrupts rendering directly into Win32 swapchain
+    // images on driver 31.0.101.2111. Owned images render correctly; copy their
+    // pixels on the same queue before the existing presentation handoff.
+    const auto properties = impeller::ContextVK::Cast(*impeller_context_)
+                                .GetPhysicalDevice()
+                                .getProperties();
+    if (properties.vendorID == 0x8086 && properties.deviceID == 0x1912 &&
+        (recreated_transients || !entry.copy_target)) {
+      entry.copy_target =
+          impeller_context_->GetResourceAllocator()->CreateTexture(desc);
+      if (!entry.copy_target) {
+        return nullptr;
+      }
+    }
+#endif
+    delegate_->RecordFrameResources(recreated_transients);
+    auto render_source =
+        entry.copy_target ? std::const_pointer_cast<impeller::TextureSourceVK>(
+                                impeller::TextureVK::Cast(*entry.copy_target)
+                                    .GetTextureSource())
+                          : wrapped_onscreen;
 
     auto surface = impeller::SurfaceVK::WrapSwapchainImage(
-        transients_, wrapped_onscreen, [&]() -> bool { return true; });
+        entry.transients, render_source, [&]() -> bool { return true; });
     impeller::RenderTarget render_target = surface->GetRenderTarget();
     auto cull_rect =
         impeller::Rect::MakeSize(render_target.GetRenderTargetSize());
@@ -207,42 +254,101 @@ std::unique_ptr<SurfaceFrame> GPUSurfaceVulkanImpeller::AcquireFrame(
       );
     };
 
+    // Preserve the legacy embedder presentation layout. Impeller leaves
+    // swapchain attachments in GENERAL, but FlutterPresentCallback does not
+    // communicate a layout to the embedder.
     SurfaceFrame::SubmitCallback submit_callback =
         [image = flutter_image, delegate = delegate_,
-         impeller_context = impeller_context_,
-         wrapped_onscreen](const SurfaceFrame&) -> bool {
-      TRACE_EVENT0("flutter", "GPUSurfaceVulkan::PresentImage");
-
-      {
-        //----------------------------------------------------------------------------
-        /// Transition the image to color-attachment-optimal.
-        ///
-        auto cmd_buffer = impeller_context->CreateCommandBuffer();
-
-        auto vk_final_cmd_buffer =
-            impeller::CommandBufferVK::Cast(*cmd_buffer).GetCommandBuffer();
-        {
-          impeller::BarrierVK barrier;
-          barrier.new_layout =
-              impeller::vk::ImageLayout::eColorAttachmentOptimal;
-          barrier.cmd_buffer = vk_final_cmd_buffer;
-          barrier.src_access =
-              impeller::vk::AccessFlagBits::eColorAttachmentWrite;
-          barrier.src_stage =
-              impeller::vk::PipelineStageFlagBits::eColorAttachmentOutput;
-          barrier.dst_access = {};
-          barrier.dst_stage =
-              impeller::vk::PipelineStageFlagBits::eBottomOfPipe;
-
-          if (!wrapped_onscreen->SetLayout(barrier).ok()) {
-            return false;
-          }
+         context = impeller_context_, wrapped_onscreen,
+         copy_target = entry.copy_target](const SurfaceFrame&) -> bool {
+      auto command_buffer = context->CreateCommandBuffer();
+      if (!command_buffer) {
+        return false;
+      }
+      auto& command_buffer_vk =
+          impeller::CommandBufferVK::Cast(*command_buffer);
+      if (!command_buffer_vk.Track(wrapped_onscreen)) {
+        return false;
+      }
+      if (copy_target) {
+        if (!command_buffer_vk.Track(copy_target)) {
+          return false;
         }
-        if (!impeller_context->GetCommandQueue()->Submit({cmd_buffer}).ok()) {
+        auto& source = impeller::TextureVK::Cast(*copy_target);
+        impeller::BarrierVK source_barrier;
+        source_barrier.cmd_buffer = command_buffer_vk.GetCommandBuffer();
+        source_barrier.new_layout =
+            impeller::vk::ImageLayout::eTransferSrcOptimal;
+        source_barrier.src_stage =
+            impeller::vk::PipelineStageFlagBits::eColorAttachmentOutput;
+        source_barrier.src_access =
+            impeller::vk::AccessFlagBits::eColorAttachmentWrite;
+        source_barrier.dst_stage =
+            impeller::vk::PipelineStageFlagBits::eTransfer;
+        source_barrier.dst_access = impeller::vk::AccessFlagBits::eTransferRead;
+        if (!source.SetLayout(source_barrier)) {
+          return false;
+        }
+        auto destination_barrier = source_barrier;
+        destination_barrier.new_layout =
+            impeller::vk::ImageLayout::eTransferDstOptimal;
+        destination_barrier.src_stage =
+            impeller::vk::PipelineStageFlagBits::eColorAttachmentOutput;
+        destination_barrier.src_access =
+            impeller::vk::AccessFlagBits::eColorAttachmentWrite;
+        destination_barrier.dst_access =
+            impeller::vk::AccessFlagBits::eTransferWrite;
+        if (!wrapped_onscreen->SetLayout(destination_barrier).ok()) {
+          return false;
+        }
+        impeller::vk::ImageCopy copy;
+        copy.srcSubresource.aspectMask =
+            impeller::vk::ImageAspectFlagBits::eColor;
+        copy.srcSubresource.layerCount = 1;
+        copy.dstSubresource = copy.srcSubresource;
+        const auto dimensions = copy_target->GetSize();
+        copy.extent =
+            impeller::vk::Extent3D(dimensions.width, dimensions.height, 1);
+        command_buffer_vk.GetCommandBuffer().copyImage(
+            source.GetImage(), impeller::vk::ImageLayout::eTransferSrcOptimal,
+            wrapped_onscreen->GetImage(),
+            impeller::vk::ImageLayout::eTransferDstOptimal, copy);
+        // The cached target is reused by the next frame. Order that frame's
+        // color writes after this frame's transfer reads.
+        source_barrier.new_layout =
+            impeller::vk::ImageLayout::eShaderReadOnlyOptimal;
+        source_barrier.src_stage =
+            impeller::vk::PipelineStageFlagBits::eTransfer;
+        source_barrier.src_access = impeller::vk::AccessFlagBits::eTransferRead;
+        source_barrier.dst_stage =
+            impeller::vk::PipelineStageFlagBits::eColorAttachmentOutput;
+        source_barrier.dst_access =
+            impeller::vk::AccessFlagBits::eColorAttachmentWrite;
+        if (!source.SetLayout(source_barrier)) {
           return false;
         }
       }
-
+      impeller::BarrierVK barrier;
+      barrier.cmd_buffer = command_buffer_vk.GetCommandBuffer();
+      barrier.new_layout = impeller::vk::ImageLayout::eColorAttachmentOptimal;
+      barrier.src_stage =
+          impeller::vk::PipelineStageFlagBits::eColorAttachmentOutput;
+      if (copy_target) {
+        barrier.src_stage = impeller::vk::PipelineStageFlagBits::eTransfer;
+        barrier.src_access = impeller::vk::AccessFlagBits::eTransferWrite;
+      } else {
+        barrier.src_access =
+            impeller::vk::AccessFlagBits::eColorAttachmentWrite;
+      }
+      barrier.dst_stage =
+          impeller::vk::PipelineStageFlagBits::eColorAttachmentOutput;
+      barrier.dst_access = impeller::vk::AccessFlagBits::eColorAttachmentRead |
+                           impeller::vk::AccessFlagBits::eColorAttachmentWrite;
+      if (!wrapped_onscreen->SetLayout(barrier).ok() ||
+          !context->GetCommandQueue()->Submit({command_buffer}).ok()) {
+        return false;
+      }
+      TRACE_EVENT0("flutter", "GPUSurfaceVulkan::PresentImage");
       return delegate->PresentImage(reinterpret_cast<VkImage>(image.image),
                                     static_cast<VkFormat>(image.format));
     };

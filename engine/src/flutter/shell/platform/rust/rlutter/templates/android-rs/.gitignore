@@ -1,0 +1,11 @@
+build/
+.gradle/
+.kotlin/
+.cxx/
+.externalNativeBuild/
+.idea/
+captures/
+*.iml
+local.properties
+.rlutter-gameactivity-backup/
+app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java

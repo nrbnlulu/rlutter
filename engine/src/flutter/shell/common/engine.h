@@ -572,6 +572,7 @@ class Engine final : public RuntimeDelegate {
   ///                          debug information with frame timings and timeline
   ///                          events.
   void BeginFrame(fml::TimePoint frame_time, uint64_t frame_number);
+  uint64_t GetUIFrameNumber() const { return ui_frame_number_; }
 
   //----------------------------------------------------------------------------
   /// @brief      Notifies the engine that the UI task runner is not expected to
@@ -645,6 +646,22 @@ class Engine final : public RuntimeDelegate {
   ///                      measured in microseconds.
   ///
   void ReportTimings(std::vector<int64_t> timings);
+
+  //----------------------------------------------------------------------------
+  /// @brief      Notifies the framework that a texture has a new frame
+  ///             available.
+  ///
+  ///             This is called when the platform marks a texture as having new
+  ///             content via `MarkTextureFrameAvailable`. The framework uses
+  ///             this to mark the corresponding texture render object as
+  ///             needing paint, ensuring the view containing the texture is
+  ///             recomposited even if no other render objects are dirty.
+  ///
+  /// @param[in]  texture_id  The ID of the texture that has a new frame.
+  ///
+  /// @note       Must be called on the UI task runner.
+  ///
+  void NotifyTextureFrameAvailable(int64_t texture_id);
 
   //----------------------------------------------------------------------------
   /// @brief      Gets the main port of the root isolate. Since the isolate is
@@ -879,6 +896,15 @@ class Engine final : public RuntimeDelegate {
   ///
   void SetAccessibilityFeatures(int32_t flags);
 
+  //----------------------------------------------------------------------------
+  /// @brief      Notifies the framework that all views should be marked dirty.
+  ///
+  ///             This is called when the engine needs to force full re-render
+  ///             of all views on the next frame, for example during lifecycle
+  ///             events.
+  ///
+  void MarkAllViewsNeedRender();
+
   // |RuntimeDelegate|
   void ScheduleFrame(bool regenerate_layer_trees) override;
 
@@ -1023,6 +1049,7 @@ class Engine final : public RuntimeDelegate {
   void FlushMicrotaskQueue();
 
  private:
+  uint64_t ui_frame_number_ = 0;
   // |RuntimeDelegate|
   std::string DefaultRouteName() override;
 

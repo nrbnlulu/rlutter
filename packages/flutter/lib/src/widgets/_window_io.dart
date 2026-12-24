@@ -21,6 +21,7 @@ import 'package:flutter/foundation.dart';
 import '_window.dart';
 import '_window_linux.dart';
 import '_window_macos.dart';
+import '_window_rust.dart';
 import '_window_win32.dart';
 
 /// Creates a default [WindowingOwner] for the current platform.
@@ -31,7 +32,9 @@ import '_window_win32.dart';
 /// {@macro flutter.widgets.windowing.experimental}
 @internal
 WindowingOwner? createDefaultOwner() {
-  if (Platform.isWindows) {
+  if (isRustShellWindowingAvailable) {
+    return WindowingOwnerRust();
+  } else if (Platform.isWindows) {
     return WindowingOwnerWin32();
   } else if (Platform.isLinux) {
     return WindowingOwnerLinux();

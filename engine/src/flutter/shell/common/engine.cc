@@ -287,11 +287,16 @@ Engine::RunStatus Engine::Run(RunConfiguration configuration) {
 }
 
 void Engine::BeginFrame(fml::TimePoint frame_time, uint64_t frame_number) {
+  ui_frame_number_ = frame_number;
   runtime_controller_->BeginFrame(frame_time, frame_number);
 }
 
 void Engine::ReportTimings(std::vector<int64_t> timings) {
   runtime_controller_->ReportTimings(std::move(timings));
+}
+
+void Engine::NotifyTextureFrameAvailable(int64_t texture_id) {
+  runtime_controller_->NotifyTextureFrameAvailable(texture_id);
 }
 
 void Engine::NotifyIdle(fml::TimeDelta deadline) {
@@ -380,6 +385,7 @@ bool Engine::HandleLifecyclePlatformMessage(PlatformMessage* message) {
   // https://developer.apple.com/documentation/uikit/uiapplicationdelegate/1622956-applicationdidbecomeactive?language=objc
   if (state == "AppLifecycleState.resumed" ||
       state == "AppLifecycleState.inactive") {
+    MarkAllViewsNeedRender();
     ScheduleFrame();
   }
   runtime_controller_->SetInitialLifecycleState(state);
@@ -505,6 +511,10 @@ std::string Engine::DefaultRouteName() {
   return "/";
 }
 
+void Engine::MarkAllViewsNeedRender() {
+  runtime_controller_->MarkAllViewsNeedRender();
+}
+
 void Engine::ScheduleFrame(bool regenerate_layer_trees) {
   animator_->RequestFrame(regenerate_layer_trees);
 }
@@ -525,6 +535,7 @@ void Engine::Render(int64_t view_id,
     return;
   }
 
+  layer_tree->set_ui_frame_number(ui_frame_number_);
   animator_->Render(view_id, std::move(layer_tree), device_pixel_ratio);
 }
 

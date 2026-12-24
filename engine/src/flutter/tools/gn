@@ -13,6 +13,7 @@ import multiprocessing
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 
@@ -314,9 +315,9 @@ def get_repository_version(repository):
   if not os.path.exists(repository):
     raise IOError('path does not exist')
 
-  git = 'git'
-  if sys.platform.startswith(('cygwin', 'win')):
-    git = 'git.bat'
+  git = shutil.which('git')
+  if git is None:
+    raise IOError('Git was not found on PATH')
   version = subprocess.check_output([
       git,
       '-C',
@@ -1330,6 +1331,11 @@ def main(argv):
       '--check',
       '--export-compile-commands',
   ]
+
+  if sys.platform.startswith('win'):
+    # .gn's hermetic bin/python3 path is a Unix package layout. Use the
+    # interpreter running this entry point for Windows scripts/actions.
+    command.append('--script-executable=%s' % sys.executable)
 
   if not args.web:
     if args.ide != '':

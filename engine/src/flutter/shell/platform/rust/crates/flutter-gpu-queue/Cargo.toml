@@ -1,0 +1,27 @@
+[package]
+name = "flutter-gpu-queue"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Queue-synchronizing wgpu compatibility layer for the Flutter Rust shell"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+parking_lot = "=0.12.5"
+
+[target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))'.dependencies]
+ash = "=0.38.0"
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+
+# On Apple targets wgpu builds its Vulkan backend only with
+# `vulkan-portability` (MoltenVK); plain `vulkan` compiles no backend there.
+[target.'cfg(target_os = "macos")'.dependencies]
+ash = "=0.38.0"
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
+
+# The noop backend lets the lock tests run without a GPU.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dev-dependencies]
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "noop"] }

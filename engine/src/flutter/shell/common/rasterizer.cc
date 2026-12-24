@@ -209,6 +209,9 @@ void Rasterizer::CollectView(int64_t view_id) {
   if (external_view_embedder_) {
     external_view_embedder_->CollectView(view_id);
   }
+  if (surface_) {
+    surface_->CollectView(view_id);
+  }
   view_records_.erase(view_id);
 }
 
@@ -768,6 +771,8 @@ DrawSurfaceStatus Rasterizer::DrawToSurfaceUnsafe(
   //
   // Deleting a surface also clears the GL context. Therefore, acquire the
   // frame after calling `BeginFrame` as this operation resets the GL context.
+  surface_->SetActiveViewId(view_id);
+  surface_->SetUIFrameNumber(layer_tree.ui_frame_number());
   auto frame = surface_->AcquireFrame(layer_tree.frame_size());
   if (frame == nullptr) {
     return DrawSurfaceStatus::kFailed;

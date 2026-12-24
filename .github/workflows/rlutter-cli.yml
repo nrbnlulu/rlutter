@@ -1,0 +1,154 @@
+name: rlutter CLI
+
+on:
+  push:
+    branches: [master, rust/flutter-rs-shell]
+    paths:
+      - engine/src/flutter/shell/platform/rust/rlutter/**
+      - engine/src/flutter/shell/platform/rust/install.sh
+      - engine/src/flutter/shell/platform/rust/install.ps1
+      - engine/src/flutter/shell/platform/rust/tests/test_install.ps1
+      - .github/workflows/rlutter-cli.yml
+  pull_request:
+    paths:
+      - engine/src/flutter/shell/platform/rust/rlutter/**
+      - engine/src/flutter/shell/platform/rust/install.sh
+      - engine/src/flutter/shell/platform/rust/install.ps1
+      - engine/src/flutter/shell/platform/rust/tests/test_install.ps1
+      - .github/workflows/rlutter-cli.yml
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Flutter Rust BETA artifacts]
+    types: [completed]
+    branches: [master, rust/flutter-rs-shell]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rlutter-cli-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RLUTTER_DIR: engine/src/flutter/shell/platform/rust/rlutter
+
+jobs:
+  build:
+    # BETA can publish successfully even when an optional platform failed.
+    # The publish step below checks the actual SDK tag before releasing binaries.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: rlutter-linux-x64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: rlutter-windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.93.1 --profile minimal --target ${{ matrix.target }}
+
+      - name: Test
+        working-directory: ${{ env.RLUTTER_DIR }}
+        run: cargo +1.93.1 test --locked --target ${{ matrix.target }}
+
+      - name: Build
+        working-directory: ${{ env.RLUTTER_DIR }}
+        run: cargo +1.93.1 build --release --locked --target ${{ matrix.target }}
+
+      - name: Test Windows installer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./engine/src/flutter/shell/platform/rust/tests/test_install.ps1
+
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          cp "$RLUTTER_DIR/target/${{ matrix.target }}/release/rlutter" "dist/${{ matrix.asset }}"
+          tar -C dist -czf "dist/${{ matrix.asset }}.tar.gz" "${{ matrix.asset }}"
+          rm "dist/${{ matrix.asset }}"
+          (cd dist && sha256sum "${{ matrix.asset }}.tar.gz" > "${{ matrix.asset }}.tar.gz.sha256")
+
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          $binary = "$env:RLUTTER_DIR/target/${{ matrix.target }}/release/rlutter.exe"
+          $archive = "${{ matrix.asset }}.zip"
+          Compress-Archive -LiteralPath $binary -DestinationPath "dist/$archive"
+          $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $archive" | Set-Content "dist/$archive.sha256" -Encoding ascii
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    # Publish only after the matching SDK passed its packaged app builds.
+    if: github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: rlutter-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish rolling rlutter release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          sdk_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/BETA" --jq .object.sha)
+          if [[ "$sdk_sha" != "$RELEASE_SHA" ]]; then
+            echo "BETA SDK does not match $RELEASE_SHA; wait for its successful SDK build." >&2
+            exit 1
+          fi
+          gh release view BETA --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' | grep -Fx 'rlutter-flutter-linux-x64.tar.gz'
+
+          gh release view BETA --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' | grep -Fx 'rlutter-flutter-windows-x64.tar.gz'
+
+          # Rolling release under its own tag so it doesn't race the BETA
+          # SDK release; install.sh downloads from releases/download/rlutter.
+          {
+            echo 'Rolling rlutter CLI binaries built from the latest merged revision.'
+            echo
+            echo 'Install:'
+            echo
+            echo '```bash'
+            echo "curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/rust/flutter-rs-shell/engine/src/flutter/shell/platform/rust/install.sh | sh"
+            echo '```'
+            echo
+            echo 'Windows (PowerShell; uses gh when available):'
+            echo
+            echo '```powershell'
+            echo "irm https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/rust/flutter-rs-shell/engine/src/flutter/shell/platform/rust/install.ps1 | iex"
+            echo '```'
+          } > notes.md
+          if gh release view rlutter --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/git/refs/tags/rlutter" \
+              -f sha="${RELEASE_SHA}" -F force=true
+            gh release edit rlutter --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          else
+            gh release create rlutter --repo "$GITHUB_REPOSITORY" --prerelease \
+              --title "rlutter CLI" --target "${RELEASE_SHA}" --notes-file notes.md
+          fi
+          gh release upload rlutter dist/* --repo "$GITHUB_REPOSITORY" --clobber

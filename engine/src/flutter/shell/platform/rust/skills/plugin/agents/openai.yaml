@@ -1,0 +1,4 @@
+interface:
+  display_name: "Flutter Rust Plugin"
+  short_description: "Build source-linked Rust-shell plugins"
+  default_prompt: "Use $plugin to create a Dart/Rust plugin for a Flutter Rust-shell application."

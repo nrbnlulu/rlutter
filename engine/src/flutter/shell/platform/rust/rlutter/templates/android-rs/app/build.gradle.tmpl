@@ -1,0 +1,48 @@
+plugins {
+    id "com.android.application"
+    id "org.jetbrains.kotlin.android"
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+// rlutter stages Rust cdylibs; Flutter's Gradle plugin builds/packages the
+// matching engine, Java/Kotlin plugins, code assets, Dart bundle and AOT code.
+def rlutterStageDir = project.findProperty("rlutterStageDir") ?: "${rootDir}/../.dart_tool/flutter_rs/android/debug"
+
+android {
+    namespace "{{applicationId}}"
+    compileSdk flutter.compileSdkVersion
+    ndkVersion flutter.ndkVersion
+    defaultConfig {
+        applicationId "{{applicationId}}"
+        minSdk flutter.minSdkVersion
+        targetSdk flutter.targetSdkVersion
+        versionCode 1
+        versionName "0.1"
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ["${rlutterStageDir}/jniLibs"]
+        }
+    }
+    packagingOptions {
+        jniLibs { useLegacyPackaging = true }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+            // rlutter: preserve Dart JNI plugin methods
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+flutter { source "../.." }
