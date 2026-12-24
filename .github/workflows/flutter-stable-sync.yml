@@ -1,0 +1,96 @@
+name: Sync with Flutter stable
+
+# Opens (or updates) a PR that merges flutter/flutter stable into TARGET_BRANCH.
+# Land that PR with a merge commit. A squash or rebase drops the upstream
+# history, so the same changes would come back on the next run.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flutter-stable-sync
+
+env:
+  TARGET_BRANCH: rust/flutter-rs-stable
+  SYNC_BRANCH: sync/flutter-stable
+
+jobs:
+  sync:
+    if: github.repository == 'nrbnlulu/rlutter'
+    runs-on: ubuntu-latest
+    steps:
+      # GITHUB_TOKEN cannot push upstream changes to workflow files, and PRs it
+      # opens do not trigger other workflows.
+      - name: Require a sync token
+        env:
+          TOKEN: ${{ secrets.FLUTTER_SYNC_TOKEN }}
+        run: |
+          if [[ -z "$TOKEN" ]]; then
+            echo '::error::Add a FLUTTER_SYNC_TOKEN secret with write access to contents, pull requests and workflows.'
+            exit 1
+          fi
+
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ env.TARGET_BRANCH }}
+          fetch-depth: 0
+          filter: blob:none
+          token: ${{ secrets.FLUTTER_SYNC_TOKEN }}
+
+      - name: Create or update the sync PR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.FLUTTER_SYNC_TOKEN }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch https://github.com/flutter/flutter.git stable
+          stable=$(git rev-parse FETCH_HEAD)
+
+          if git merge-base --is-ancestor "$stable" HEAD; then
+            echo "$TARGET_BRANCH already contains Flutter stable ($stable)."
+            exit 0
+          fi
+
+          pr=$(gh pr list -R "$GITHUB_REPOSITORY" --base "$TARGET_BRANCH" \
+            --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number // empty')
+          message="Merge Flutter stable ${stable:0:11} into $TARGET_BRANCH"
+
+          if [[ -n "$pr" ]]; then
+            # Build on the open PR so that manual fixes pushed to it are kept.
+            git fetch origin "$SYNC_BRANCH"
+            git switch -C "$SYNC_BRANCH" FETCH_HEAD
+            if git merge-base --is-ancestor "$stable" HEAD; then
+              echo "PR #$pr already contains Flutter stable ($stable)."
+              exit 0
+            fi
+            if ! git merge --no-ff -m "$message" "$stable"; then
+              git merge --abort
+              gh pr comment "$pr" -R "$GITHUB_REPOSITORY" --body \
+                "Flutter stable moved to \`$stable\`, which conflicts with this branch. Merge it by hand."
+              exit 0
+            fi
+            git push origin "$SYNC_BRANCH"
+            exit 0
+          fi
+
+          git switch -C "$SYNC_BRANCH"
+          body="Merges flutter/flutter \`stable\` at \`$stable\`."
+          if ! git merge --no-ff -m "$message" "$stable"; then
+            conflicts=$(git diff --name-only --diff-filter=U)
+            git merge --abort
+            # Offer the upstream commit itself, to be resolved on the PR branch.
+            git reset --hard "$stable"
+            body+=$'\n\n'"**Conflicts to resolve.** Check out \`$SYNC_BRANCH\`, merge \`$TARGET_BRANCH\` into it and push."
+            body+=$'\n\n```\n'"$conflicts"$'\n```'
+          fi
+          body+=$'\n\n'"**Land this with a merge commit, not squash or rebase.**"
+
+          git push --force origin "$SYNC_BRANCH"
+          gh pr create -R "$GITHUB_REPOSITORY" --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" \
+            --title "Sync with Flutter stable" --body "$body"
