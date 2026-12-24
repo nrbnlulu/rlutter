@@ -86,11 +86,22 @@ pub fn ensure_desktop(project: &Project) -> Result<bool> {
         Err(error) => return Err(error.into()),
     };
     if removed_patches {
-        // The standard manifest ended with a table containing only the HAL
-        // patch. Keep the table if the application has added other entries.
+        // The generated table contained only the HAL patch, and the Android
+        // block may follow it. Keep it if the application added other entries.
         let hal_header = "[patch.\"https://github.com/gfx-rs/wgpu.git\"]";
-        if let Some(prefix) = updated.trim_end().strip_suffix(hal_header) {
-            updated = format!("{}\n", prefix.trim_end());
+        if let Some((before, after)) = updated.split_once(hal_header)
+            && after
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty() && !line.starts_with('#'))
+                .is_none_or(|line| line.starts_with('['))
+        {
+            let (before, after) = (before.trim_end(), after.trim_start());
+            updated = if after.is_empty() {
+                format!("{before}\n")
+            } else {
+                format!("{before}\n\n{after}")
+            };
         }
     }
     let updated = with_shared_plugins(&with_desktop_winit(&updated));
@@ -270,6 +281,29 @@ mod tests {
         assert!(first.contains("[patch.crates-io]\nother = { path = \"custom\" }"));
         assert!(!ensure_desktop(&project).unwrap());
         assert_eq!(fs::read_to_string(manifest).unwrap(), first);
+    }
+
+    #[test]
+    fn desktop_migration_drops_the_empty_patch_table_before_the_android_block() {
+        let project = Project {
+            dir: crate::util::testing::tempdir("desktop_android_migration"),
+            name: "demo".into(),
+            rust_shell: crate::project::RustShell::Legacy(true),
+        };
+        fs::create_dir_all(project.runner_dir()).unwrap();
+        let manifest = project.runner_dir().join("Cargo.toml");
+        let android = format!("{ANDROID_BEGIN}\n[dependencies]\n{ANDROID_END}\n");
+        let header = "[patch.\"https://github.com/gfx-rs/wgpu.git\"]";
+        fs::write(
+            &manifest,
+            format!("[workspace]\n\n{header}\n{LEGACY_HAL_PATCH}\n\n{android}"),
+        )
+        .unwrap();
+        ensure_desktop(&project).unwrap();
+        assert_eq!(
+            fs::read_to_string(manifest).unwrap(),
+            format!("[workspace]\n\n{android}")
+        );
     }
 
     #[test]
