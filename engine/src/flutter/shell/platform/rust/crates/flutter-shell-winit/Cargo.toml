@@ -28,9 +28,9 @@ serde_json = "=1.0.149"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "=0.6.2"
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febfa4888694c0b70565b2f5", default-features = false, features = ["vulkan"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan"] }
 wayland-sys = { version = "=0.31.11", features = ["client", "dlopen"] }
-winit = { version = "=0.31.0-beta.2", default-features = false, features = [
+winit = { version = "=0.31.0-beta.5", default-features = false, features = [
   "wayland",
   "wayland-csd-adwaita",
   "wayland-dlopen",
@@ -43,8 +43,8 @@ arboard = { version = "=3.7.0", default-features = false, features = ["wayland-d
 jni = "=0.22.4"
 ndk-context = "=0.1.1"
 raw-window-handle = "=0.6.2"
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febfa4888694c0b70565b2f5", default-features = false, features = ["vulkan"] }
-winit = { version = "=0.31.0-beta.2", default-features = false, features = [
+wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan"] }
+winit = { version = "=0.31.0-beta.5", default-features = false, features = [
   "android-game-activity",
 ] }
 
@@ -56,12 +56,12 @@ objc2 = "=0.6.4"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSPanel", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSThread"] }
 arboard = { version = "=3.7.0", default-features = false }
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febfa4888694c0b70565b2f5", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
-winit = { version = "=0.31.0-beta.2", default-features = false }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
+winit = { version = "=0.31.0-beta.5", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "=0.6.2"
 arboard = { version = "=3.7.0", default-features = false }
-wgpu = { git = "https://github.com/gfx-rs/wgpu.git", rev = "014d9e84813a2946febfa4888694c0b70565b2f5", default-features = false, features = ["std", "vulkan", "wgsl"] }
-winit = { version = "=0.31.0-beta.2", default-features = false }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+winit = { version = "=0.31.0-beta.5", default-features = false }
 windows-sys = { version = "=0.61.2", features = ["Win32_Graphics_Dwm", "Win32_System_Performance"] }

@@ -33,19 +33,20 @@ pub fn prepare_sources(
     ctx: &Ctx,
     project: &Project,
     mode: BuildMode,
-    adapt_runner: impl FnOnce(&Project) -> Result<()>,
+    adapt_runner: impl FnOnce(&Project) -> Result<bool>,
 ) -> Result<()> {
     run(&mut ctx.flutter.pub_get(&project.dir))?;
     sdk::ensure_sources(project, &ctx.flutter, &ctx.sources)?;
-    let update_hal = crate::android_runner::ensure_desktop(project)?;
-    adapt_runner(project)?;
+    let desktop_changed = crate::android_runner::ensure_desktop(project)?;
+    let android_changed = adapt_runner(project)?;
     plugins::refresh(project, mode)?;
-    if update_hal {
-        // Cargo resolves plugin paths even for a targeted HAL update. Refresh
-        // plugin dependencies and symlinks before asking it to read the graph.
-        run(std::process::Command::new("cargo")
-            .args(["update", "--offline", "-p", "wgpu-hal"])
-            .current_dir(project.runner_dir()))?;
+    if desktop_changed || android_changed {
+        // Resolve after refreshing plugin paths. The old lock may refer to
+        // packages which have changed both version and source.
+        cargo_metadata::MetadataCommand::new()
+            .manifest_path(project.runner_dir().join("Cargo.toml"))
+            .current_dir(project.runner_dir())
+            .exec()?;
     }
     Ok(())
 }
@@ -53,6 +54,6 @@ pub fn prepare_sources(
 /// Everything a desktop build needs before compiling: [`prepare_sources`] and the
 /// host engine layout.
 pub fn prepare(ctx: &Ctx, project: &Project, mode: BuildMode) -> Result<Engine> {
-    prepare_sources(ctx, project, mode, |_| Ok(()))?;
+    prepare_sources(ctx, project, mode, |_| Ok(false))?;
     sdk::link_host(project, &ctx.flutter, &ctx.sources, mode)
 }

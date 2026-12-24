@@ -3,6 +3,9 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(target_os = "macos")]
+mod macos_vulkan;
+
 // This module is Vulkan/wgpu code with no Linux-specific dependencies; it
 // currently builds for every platform that has a working `ash`/`wgpu`
 // Vulkan target dependency block in Cargo.toml (Linux, Windows, and Android).
@@ -35,9 +38,8 @@ mod vulkan {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
-    use std::time::Duration;
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     const ACQUIRE_BACKOFF_BASE: Duration = Duration::from_millis(500);
@@ -666,13 +668,17 @@ mod vulkan {
         }
 
         fn create<S: SurfaceSource>(source: S) -> Result<Arc<Self>, String> {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            let descriptor = wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::VULKAN,
                 // Validation affects the shared Impeller Vulkan device too.
                 // Opt in with WGPU_VALIDATION=1 and WGPU_DEBUG=1 when needed.
                 flags: wgpu::InstanceFlags::empty().with_env(),
                 ..wgpu::InstanceDescriptor::new_without_display_handle()
-            });
+            };
+            #[cfg(target_os = "macos")]
+            let instance = super::macos_vulkan::create_instance(&descriptor)?;
+            #[cfg(not(target_os = "macos"))]
+            let instance = wgpu::Instance::new(descriptor);
             let surface = source.create_surface(&instance)?;
             let adapter =
                 pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -703,7 +709,7 @@ mod vulkan {
                 // concept of them since it never needs them itself, so the
                 // safe `request_device` path never enables them and C++
                 // rejects the device as unsuitable. `open_with_callback` is
-                // this wgpu-hal fork's supported escape hatch for injecting
+                // wgpu-hal's supported escape hatch for injecting
                 // extra Vulkan device extensions before creation.
                 let open_device = {
                     let hal_adapter = unsafe { adapter.as_hal::<wgpu::hal::vulkan::Api>() }
@@ -911,6 +917,7 @@ mod vulkan {
                         // Headless tests verify uploaded texels by readback.
                         | if cfg!(test) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 // SAFETY: only the numeric borrowed handles escape these
@@ -2004,6 +2011,10 @@ mod vulkan {
                 &[],
                 [encoder.finish()],
             ) else {
+                // Impeller may still be using the semaphores from acquisition.
+                if self.context.queue.wait_device_idle(&self.context.device) {
+                    self.destroy_frame_sync(pending.sync);
+                }
                 return false;
             };
             if let Some(stats) = &self.presentation_stats {

@@ -260,9 +260,9 @@ impl PlatformBackend for MacPlatform {
                         frame.size.height,
                     ))
                     .with_platform_attributes(Box::new(
-                        WindowAttributesMacOS::default()
-                            .with_panel(true)
-                            .with_accepts_first_mouse(true),
+                        // Winit accepts first clicks by default and tags them as
+                        // activation clicks; the shell delivers them to popups.
+                        WindowAttributesMacOS::default().with_panel(true),
                     )),
             )
             .map_err(|error| error.to_string())?;

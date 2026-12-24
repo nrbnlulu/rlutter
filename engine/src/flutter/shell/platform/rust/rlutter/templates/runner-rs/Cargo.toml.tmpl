@@ -24,7 +24,6 @@ flutter-shell-winit = { path = "../.dart_tool/flutter_rs/sdk/crates/flutter-shel
 
 [patch.crates-io]
 flutter-plugin-sdk = { path = "../.dart_tool/flutter_rs/sdk/crates/flutter-plugin-sdk" }
-winit-wayland = { path = "../.dart_tool/flutter_rs/sdk/third_party/winit-wayland" }
 android-activity = { git = "https://github.com/nrbnlulu/android-activity", rev = "10cf552eba323e5c9cd26f6e2619d62050f2395c" }
 
 [profile.flutter-profile]
@@ -35,6 +34,3 @@ debug = true
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }
-
-[patch."https://github.com/gfx-rs/wgpu.git"]
-wgpu-hal = { path = "../.dart_tool/flutter_rs/sdk/third_party/wgpu-hal" }

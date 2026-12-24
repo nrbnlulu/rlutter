@@ -49,10 +49,7 @@ pub fn build_android(
     // Flutter's pub get discovers Android plugins only for projects with an
     // android/ directory. Make the generated Android project visible first.
     android_project::ensure(&project, org)?;
-    super::prepare_sources(ctx, &project, mode, |project| {
-        android_runner::ensure(project)?;
-        Ok(())
-    })?;
+    super::prepare_sources(ctx, &project, mode, android_runner::ensure)?;
     android_project::ensure_local_properties(&project, ctx.flutter.root(), &toolchain.sdk)?;
     android_project::ensure_plugin_registrant(&project)?;
     let host = sdk::link_host(&project, &ctx.flutter, &ctx.sources, mode)?;

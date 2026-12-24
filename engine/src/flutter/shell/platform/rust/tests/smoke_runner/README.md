@@ -21,7 +21,7 @@ Windows staging is `engine/src/out/host_debug/rust-smoke/`, containing
 `flutter-rust-shell-smoke.exe`, `flutter_rust_engine.dll`, and `icudtl.dat`.
 Cargo links `flutter_rust_engine.dll.lib` from the GN output directory. The
 checked-in lockfile keeps this fixture aligned with workspace dependencies;
-all wgpu crates use the pinned revision, including the documented HAL patch.
+the wgpu and winit crates resolve from crates.io.
 
 The ordinary-window counter/text-field app is in `../smoke_fixture`. Run the
 shared checks with `task test-rust-shell-lifecycle` or `task stress-rust-shell`.

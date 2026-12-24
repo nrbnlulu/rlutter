@@ -19,6 +19,6 @@ path = "src/lib.rs"
 android_logger = "=0.15.1"
 log = "=0.4.33"
 flutter-shell-winit = { path = "../flutter-shell-winit", version = "0.1.0" }
-winit = { version = "=0.31.0-beta.2", default-features = false, features = [
+winit = { version = "=0.31.0-beta.5", default-features = false, features = [
   "android-game-activity",
 ] }

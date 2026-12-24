@@ -527,7 +527,7 @@ mod tests {
         }
         let mut builder = EventLoop::builder();
         builder.with_any_thread(true);
-        builder.build().unwrap().run_app(Probe).unwrap();
+        builder.build().unwrap().run_app(Box::new(Probe)).unwrap();
     }
 
     #[test]

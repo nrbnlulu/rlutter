@@ -144,11 +144,11 @@ mod imp {
             guard(Some(self))
         }
 
-        /// Submits command buffers.
+        /// Submits command buffers, returning `None` if submission fails.
         pub fn submit(
             &self,
             commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
-        ) -> wgpu::SubmissionIndex {
+        ) -> Option<wgpu::SubmissionIndex> {
             let _guard = self.lock();
             self.queue.submit(commands)
         }
@@ -156,7 +156,7 @@ mod imp {
         /// Submits command buffers that wait on and signal raw Vulkan binary
         /// semaphores. Registration and submission happen under one lock so
         /// the semaphores can never attach to another thread's submission.
-        /// Returns `None` if the queue is not a Vulkan queue.
+        /// Returns `None` if the queue is not a Vulkan queue or submission fails.
         pub fn submit_with_semaphores(
             &self,
             waits: &[WaitSemaphore],
@@ -175,7 +175,19 @@ mod imp {
                     hal.add_signal_semaphore(*signal, None);
                 }
             }
-            Some(self.queue.submit(commands))
+            let submission = self.queue.submit(commands);
+            if submission.is_none() {
+                // Validation or device errors can abort before the HAL takes
+                // the semaphores. Do not leave them attached to the next submit.
+                let hal = unsafe { self.queue.as_hal::<wgpu::hal::vulkan::Api>() }?;
+                for wait in waits {
+                    hal.remove_wait_semaphore(wait.semaphore);
+                }
+                for signal in signals {
+                    hal.remove_signal_semaphore(*signal);
+                }
+            }
+            submission
         }
 
         /// Presents a surface texture.
