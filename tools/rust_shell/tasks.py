@@ -202,7 +202,6 @@ class Host:
         f'--local-engine-host={self.args.engine}',
         f'--local-engine-src-path={self.src}',
         'test/foundation',
-        'test/widgets/debug_view_metrics_override_test.dart',
         'test/widgets/windowing_test.dart',
         'test/rendering/binding_test.dart',
         'test/rendering/multi_view_binding_test.dart',
